@@ -14,6 +14,7 @@
 //!   audio-tray --taskbar-restart   restart explorer.exe (frees the TAP, placing a staged one)
 //!   audio-tray --taskbar-revert    ask an injected TAP to put the taskbar back
 //!   audio-tray --give-back-banners give Windows its notification banners back (the uninstaller)
+//!   audio-tray --autostart on|off  start at sign-in (a logon task), or not (the installer)
 //!
 //! Developer and diagnostic modes live in `dev.rs`, behind the `dev` cargo feature.
 
@@ -25,6 +26,7 @@ use windows::Win32::UI::HiDpi::{
 };
 
 mod audio;
+mod autostart;
 mod batteries;
 mod calendar;
 mod canvas;
@@ -96,6 +98,11 @@ fn main() -> Result<()> {
             // What Audio Tray turned off is turned back on, from its note alone (it may not run).
             calendar::takeover::give_back_now();
         }
+        Some("--autostart") => match args.get(1).map(String::as_str) {
+            Some("on") => autostart::set(true)?,
+            Some("off") => autostart::set(false)?,
+            _ => anyhow::bail!("--autostart takes on or off"),
+        },
         Some("--taskbar-revert") => {
             // Escape hatch: put the taskbar back without touching the running tray.
             taskbar::revert(0);
@@ -119,6 +126,9 @@ fn main() -> Result<()> {
             };
             // Background self-update, applied on next launch. No-op in debug builds.
             update::spawn_background_check();
+            // An older install's Startup-folder shortcut becomes the logon task (off this thread:
+            // `schtasks` takes a moment).
+            std::thread::spawn(autostart::migrate);
             tray::run(backend, args.iter().any(|arg| arg == SETTINGS))?;
         }
     }

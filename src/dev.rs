@@ -453,6 +453,8 @@ fn pill_preview(backend: &WasapiBackend, args: &[String]) -> Result<()> {
         cover: None,
         timeline: (!live).then_some(music::smtc::Timeline { start: 0, end: 200 * 10_000_000, position: 140 * 10_000_000, last_updated: now }),
         skip: !live,
+        // A tab reports its mute: `live` starts muted, as Twitch autoplays.
+        muted: live.then_some(true),
         video: live,
     });
     // `call`: a Teams call with no faces (its icon in their place; Audio Tray's, here).
@@ -506,6 +508,7 @@ fn pill_preview(backend: &WasapiBackend, args: &[String]) -> Result<()> {
             cover: cover(1),
             timeline: Some(music::smtc::Timeline { start: 0, end: 214 * 10_000_000, position: 92 * 10_000_000, last_updated: now }),
             skip: true,
+            muted: None,
             video: false,
         });
         state.media.push(crate::hub::Media {
@@ -517,6 +520,7 @@ fn pill_preview(backend: &WasapiBackend, args: &[String]) -> Result<()> {
             cover: cover(2),
             timeline: None,
             skip: false,
+            muted: Some(false),
             video: true,
         });
     }

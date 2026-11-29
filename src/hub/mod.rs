@@ -42,6 +42,8 @@ impl VoiceApp {
 pub enum Action {
     /// A transport command for the session of this app id.
     Media(String, crate::music::smtc::Command),
+    /// Mute or unmute the player of this app id (a browser tab, see [`Media::muted`]).
+    MediaMute(String),
     /// Toggle the user's mute: in the voice app, or on the default microphone.
     ToggleMute(Option<VoiceApp>),
     /// Unmute: in the voice app when it reported the mute, else the default microphone.
@@ -70,6 +72,9 @@ pub struct Media {
     /// Previous and next reach the player (not for a live stream, nor a browser tab, whose page
     /// handles them out of reach).
     pub skip: bool,
+    /// Whether the player itself is muted, where Audio Tray can mute and unmute it (a browser
+    /// tab's `<video>`); `None` elsewhere, and no mute button.
+    pub muted: Option<bool>,
     /// A video, not music: with no cover, it is drawn with a video glyph.
     pub video: bool,
 }
@@ -799,6 +804,7 @@ mod tests {
             cover: None,
             timeline: None,
             skip: false,
+            muted: None,
             video: false,
         }
     }

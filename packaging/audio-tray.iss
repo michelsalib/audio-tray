@@ -82,15 +82,20 @@ Source: "..\integrations\browser\*"; DestDir: "{app}\browser-extension"; Flags: 
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
-; Startup-folder shortcut (removed automatically on uninstall) — only if the
-; user keeps the "autostart" task ticked.
-Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: autostart
+
+[InstallDelete]
+; Autostart was a Startup-folder shortcut, which Explorer launches late: it is a logon task now
+; (src/autostart.rs, registered in [Run]).
+Type: files; Name: "{userstartup}\{#AppName}.lnk"
 
 [Registry]
 ; The name notifications show under, which the app registers itself (src/toast.rs): gone with it.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\MichelSalib.AudioTray"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
+; Start at sign-in: a per-user logon task (runs ahead of Explorer's Startup apps), or none.
+Filename: "{app}\{#AppExeName}"; Parameters: "--autostart on"; Flags: runhidden waituntilterminated; Tasks: autostart
+Filename: "{app}\{#AppExeName}"; Parameters: "--autostart off"; Flags: runhidden waituntilterminated; Tasks: not autostart
 ; Offer to launch right after an interactive install; skipped for silent
 ; (winget / CI) installs.
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName} now"; Flags: nowait postinstall skipifsilent
@@ -99,6 +104,8 @@ Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName} now"; Flags: no
 ; Windows' own notification banners, turned off app by app while Audio Tray showed every
 ; notification (src/calendar/takeover.rs): given back as they were before the exe goes.
 Filename: "{app}\{#AppExeName}"; Parameters: "--give-back-banners"; Flags: runhidden waituntilterminated; RunOnceId: "GiveBackBanners"
+; The logon task goes with the app.
+Filename: "{app}\{#AppExeName}"; Parameters: "--autostart off"; Flags: runhidden waituntilterminated; RunOnceId: "Autostart"
 
 [UninstallDelete]
 ; TAPs set aside by `SetAsideLoadedTap` or the self-updater (`update::install_tap`).

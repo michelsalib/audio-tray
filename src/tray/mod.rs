@@ -936,6 +936,11 @@ impl Tray {
                     music.command_to(&app_id, command);
                 }
             }
+            Action::MediaMute(app_id) => {
+                if let Some(tab) = app_id.strip_prefix(crate::integrations::browser::APP_ID_PREFIX) {
+                    crate::integrations::browser_command(tab, "mute");
+                }
+            }
             Action::ToggleMute(Some(app)) => crate::integrations::toggle_mute(app),
             Action::ToggleMute(None) => {
                 let muted = self.hub.endpoints.input.as_ref().is_some_and(|e| e.muted);

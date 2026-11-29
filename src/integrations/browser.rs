@@ -9,7 +9,8 @@
 //!
 //! Extension → app: `{"type":"tabs","tabs":[{"id":"12:0","site":"www.twitch.tv","title":…,
 //! "artist":…,"art":"<base64>","playing":true,"muted":false,"duration":0,"position":12.5}]}`.
-//! App → extension: `{"type":"command","id":"12:0","command":"toggle"}` (or `"focus"`).
+//! App → extension: `{"type":"command","id":"12:0","command":"toggle"}` (or `"mute"`, which
+//! toggles the player's mute, or `"focus"`).
 //!
 //! Each browser runs its own host, so the pipes have several instances; a host opens both with
 //! `{"type":"hello","host":<pid>}`, and its tabs' app ids carry that id
@@ -84,6 +85,8 @@ struct Tab {
     art: Option<String>,
     #[serde(default)]
     playing: bool,
+    #[serde(default)]
+    muted: bool,
     #[serde(default)]
     duration: f64,
     #[serde(default)]
@@ -162,6 +165,7 @@ impl super::pipe::Handler for Tabs {
                     timeline: Some(timeline),
                     // The page's own previous/next handlers are out of a content script's reach.
                     skip: false,
+                    muted: Some(t.muted),
                 }
             })
             .filter(|m| followed(&m.app))
@@ -171,7 +175,8 @@ impl super::pipe::Handler for Tabs {
             .map(|m| {
                 let at = m.timeline.map(|t| format!(" {:.0}s/{:.0}s", t.position as f64 / 1e7, (t.end - t.start) as f64 / 1e7)).unwrap_or_default();
                 let live = if m.length_seconds().is_none() { " live" } else { "" };
-                format!("{} on {}{}{live}{at}", m.artist, m.app, if m.playing { "" } else { " (paused)" })
+                let muted = if m.muted == Some(true) { " muted" } else { "" };
+                format!("{} on {}{}{live}{muted}{at}", m.artist, m.app, if m.playing { "" } else { " (paused)" })
             })
             .collect();
         println!("browser: {} tab(s): {}", media.len(), summary.join(", "));
@@ -207,7 +212,7 @@ pub fn split_id(id: &str) -> Option<(u32, &str)> {
     Some((host.parse().ok()?, frame))
 }
 
-/// The JSON for `command` (`toggle`, `focus`) on tab frame `frame` (`"<tab>:<frame>"`).
+/// The JSON for `command` (`toggle`, `mute`, `focus`) on tab frame `frame` (`"<tab>:<frame>"`).
 pub fn command(frame: &str, command: &str) -> String {
     serde_json::json!({ "type": "command", "id": frame, "command": command }).to_string()
 }

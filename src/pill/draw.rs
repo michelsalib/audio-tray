@@ -18,6 +18,8 @@ pub enum Hit {
     Media(usize, Command),
     /// A session's cover: bring its app or tab to the front.
     Focus(usize),
+    /// The mute button at the end of a browser tab's row: mute or unmute its player.
+    TabMute(usize),
     /// The call: toggle the user's mute (in the voice app, else the microphone).
     CallMute,
     /// The card's hang-up button: leave the voice channel (only for a call an app reports).
@@ -302,6 +304,8 @@ pub fn scene(gfx: &Gfx, view: &View, small: bool, place: Place) -> Result<Option
             let h = if call.is_some() { call_top + call_h + 4.0 } else { call_top };
             let text_x = ART_MARGIN + ART + 12.0;
             let text_w = w - text_x - 16.0;
+            // A browser tab's mute button, right-aligned on the transport line.
+            let mute_x = w - 16.0 - 32.0;
             // The three transport buttons always, in their places; previous/next greyed out where they
             // do not reach the player (a live stream, a browser tab), as Windows' own media flyout does.
             let rows: Vec<(f32, Vec<Transport>)> = media
@@ -347,6 +351,11 @@ pub fn scene(gfx: &Gfx, view: &View, small: bool, place: Place) -> Result<Option
                     )
                 })
                 .collect();
+            for (i, (m, top)) in media.iter().zip(&tops).enumerate() {
+                if m.muted.is_some() {
+                    hits.push(([mute_x, top + 58.0, 32.0, 32.0], Hit::TabMute(i)));
+                }
+            }
             if let Some(call) = call {
                 hits.push(([w - 54.0, call_top + 8.0, 40.0, 40.0], Hit::CallMute));
                 if leaves(call) {
@@ -390,6 +399,10 @@ pub fn scene(gfx: &Gfx, view: &View, small: bool, place: Place) -> Result<Option
                         let x = text_x - 6.0 + b as f32 * 40.0;
                         let color = if *enabled { WHITE } else { Rgba::hex(0xFFFFFF, 0.3) };
                         p.text(&glyph.to_string(), Font::Icons, (x, top + 60.0, 32.0, 28.0), color)?;
+                    }
+                    if let Some(muted) = m.muted {
+                        let glyph = if muted { glyph::MUTE } else { glyph::VOLUME };
+                        p.text(&glyph.to_string(), Font::Icons, (mute_x, top + 60.0, 32.0, 28.0), WHITE)?;
                     }
                 }
                 Ok(())

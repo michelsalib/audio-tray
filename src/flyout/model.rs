@@ -303,6 +303,7 @@ mod tests {
             cover: None,
             timeline: None,
             skip: false,
+            muted: None,
             video: true,
         }
     }

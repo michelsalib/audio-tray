@@ -92,10 +92,54 @@ for (const name of ["playing", "volumechange"]) {
 /** YouTube's hover previews, whatever their sound: never the video being watched. */
 const PREVIEWS = "#inline-preview-player, ytd-video-preview";
 
+/** A muted element nobody has heard yet still counts when it is the page's player rather than
+ * decoration: a stream that autoplays muted (Twitch, a YouTube live page) is being watched, and the
+ * pill's mute button is how to hear it. A looping clip (a hero banner) or a small one is not. */
+function mainPlayer(el) {
+    if (el.loop) return false;
+    const box = el.getBoundingClientRect();
+    return box.width >= 400 && box.height >= 225;
+}
+
 /** Whether an element is media worth reporting at all (see `heard`). */
 function worth(el) {
     if (el.closest(PREVIEWS)) return false;
-    return heard.has(el) || (!el.muted && el.volume > 0);
+    return heard.has(el) || (!el.muted && el.volume > 0) || mainPlayer(el);
+}
+
+/** The players' own mute buttons (YouTube, Twitch): pressing them keeps the page's controls and its
+ * remembered setting in step, where flipping `muted` behind its back would not. */
+const MUTE_BUTTONS = ".ytp-mute-button, [data-a-target='player-mute-unmute-button']";
+
+/** The mute button of the player around `el`: the nearest one up its ancestors, never another
+ * player's elsewhere on the page. */
+function muteButton(el) {
+    for (let node = el.parentElement, depth = 0; node && depth < 10; node = node.parentElement, depth++) {
+        const button = node.querySelector(MUTE_BUTTONS);
+        if (button) return button;
+    }
+    return null;
+}
+
+function silent(el) {
+    return el.muted || el.volume === 0;
+}
+
+/** Mute or unmute `el`: with its page's button when it has one, else on the element itself. */
+function toggleMute(el) {
+    const before = silent(el);
+    const wasPlaying = isPlaying(el);
+    muteButton(el)?.click();
+    setTimeout(() => {
+        // No button, or it did not take: the element itself. Unmuting one at volume 0 brings it to
+        // half rather than leave it silent.
+        if (silent(el) === before) {
+            el.muted = !before;
+            if (before && el.volume === 0) el.volume = 0.5;
+        }
+        // A browser can pause media unmuted without a click on the page: carry on playing.
+        if (wasPlaying && el.paused) el.play().catch(() => { });
+    }, 100);
 }
 
 /** The element worth reporting: a playing one, else the one that last played (a live player can
@@ -156,6 +200,8 @@ chrome.runtime.onMessage.addListener(message => {
         } else {
             el.play();
         }
+    } else if (message.command === "mute") {
+        toggleMute(el);
     }
 });
 

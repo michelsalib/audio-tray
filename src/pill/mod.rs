@@ -600,7 +600,7 @@ impl Pill {
                     Hit::Focus(_) if !card => return Ok(None),
                     Hit::Focus(_) => Highlight::Outline,
                     Hit::CallMute | Hit::CallLeave if w < 2.0 * h => Highlight::Disc,
-                    Hit::Media(..) => Highlight::Square,
+                    Hit::Media(..) | Hit::TabMute(_) => Highlight::Square,
                     _ => Highlight::Pill,
                 };
                 let pad = if shape == Highlight::Outline { -3.0 } else { 2.0 };
@@ -838,6 +838,11 @@ impl Pill {
             (View::Music { media, .. }, Some(Hit::Media(i, command))) => {
                 if let Some(m) = media.get(i) {
                     act(Action::Media(m.app_id.clone(), command));
+                }
+            }
+            (View::Music { media, .. }, Some(Hit::TabMute(i))) => {
+                if let Some(m) = media.get(i) {
+                    act(Action::MediaMute(m.app_id.clone()));
                 }
             }
             (View::Idle { call: Some(call), .. } | View::Music { call: Some(call), .. }, Some(Hit::CallMute)) => {

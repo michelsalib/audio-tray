@@ -737,6 +737,41 @@ fn tap_already_present() -> bool {
     control_window().is_some()
 }
 
+/// The longest [`wait_for_taskbar`] waits: a sign-in on a slow disk takes its time.
+const TASKBAR_WAIT: Duration = Duration::from_secs(120);
+/// After waiting, how long Explorer gets to finish laying its taskbar out before the injection.
+const TASKBAR_SETTLE: Duration = Duration::from_secs(2);
+
+/// Whether Explorer's taskbar has its XAML up: the composition bridge `Shell_TrayWnd` hosts it in.
+fn taskbar_ready() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    if unsafe { GetShellWindow() }.0.is_null() {
+        return false;
+    }
+    let Some(tray) = window_by_class("Shell_TrayWnd") else { return false };
+    let bridge = windows::core::w!("Windows.UI.Composition.DesktopWindowContentBridge");
+    unsafe { FindWindowExW(Some(tray), None, bridge, PCWSTR::null()) }.is_ok()
+}
+
+/// Wait for Explorer's taskbar (see [`taskbar_ready`]). Started at sign-in by the logon task,
+/// audio-tray is often up before Explorer is, and injecting then would fail and ask to restart it.
+fn wait_for_taskbar() {
+    if taskbar_ready() {
+        return;
+    }
+    println!("taskbar: waiting for Explorer's taskbar");
+    let start = Instant::now();
+    while !taskbar_ready() {
+        if start.elapsed() > TASKBAR_WAIT {
+            eprintln!("taskbar: still no taskbar after {}s, trying anyway", TASKBAR_WAIT.as_secs());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(TASKBAR_SETTLE);
+    println!("taskbar: Explorer's taskbar is up after {:.1}s", start.elapsed().as_secs_f32());
+}
+
 /// Attempts, and the gap between them, before an injection failure is treated as real: at
 /// sign-in audio-tray can beat Explorer's XAML runtime, and that must not trigger a restart.
 const ENABLE_TRIES: u32 = 3;
@@ -764,6 +799,7 @@ fn enable_with_retries(icons: StripIcons, config: &Config) -> Result<()> {
 /// [`heal_explorer`]) only when a loaded TAP refuses the handover or injection keeps failing.
 pub fn apply_at_startup(icons: StripIcons, config: &Config) {
     BUTTONS_WANTED.store(config.strip.enabled, SeqCst);
+    wait_for_taskbar();
     // Never inject beside a loaded TAP (its owner watch can undo ours): hand it over, or restart
     // Explorer for another build's TAP (which also lets `place_staged_tap` finish an update).
     if tap_already_present() {

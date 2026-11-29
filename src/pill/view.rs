@@ -129,6 +129,7 @@ mod tests {
             cover: None,
             timeline: None,
             skip: true,
+            muted: None,
             video: false,
         }
     }

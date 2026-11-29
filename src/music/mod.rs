@@ -263,6 +263,7 @@ impl Music {
                     playing: r.snapshot.status.is_playing(),
                     cover,
                     skip: r.timeline.is_some_and(|t| t.end > t.start),
+                    muted: None,
                     timeline: r.timeline,
                 }
             })

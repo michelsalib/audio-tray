@@ -38,3 +38,9 @@ paused live player keeps its row (Twitch resets the position on pause), and play
 `<video>` elements (Twitch after an ad) are followed through capture-phase media events.
 Duplicates of what Windows' media controls already report (YouTube Music's app runs in Edge)
 show once.
+
+A player that plays muted from the start counts too when it is the page's player: at least
+400×225 and not looping (a Twitch stream that autoplays muted, not a page's background clip or
+YouTube's hover previews). Each tab's row on the pill's card has a mute button. It presses the
+player's own mute button (YouTube, Twitch), so the page's controls and remembered setting follow,
+and otherwise mutes the element itself.

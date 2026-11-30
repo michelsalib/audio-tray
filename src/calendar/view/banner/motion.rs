@@ -84,10 +84,12 @@ pub(super) fn leave(b: &mut Banners, hwnd: HWND, exit: Exit) {
             let s = &b.shown[at];
             let from = (s.pos.0 + b.px(s.scene.w) / 2, s.pos.1 + b.px(s.scene.h) / 2);
             // The bell where measured, else about where it sits by the taskbar's corner: in from
-            // the work area's right, and below its foot (on the taskbar).
+            // the work area's right, and below its foot (on the taskbar). Measured on another
+            // display's taskbar (each has its clock), it is not theirs: they are on the primary.
             const BELL_IN: f32 = 40.0;
             const BELL_BELOW: f32 = 24.0;
-            let bell = crate::tray::bell_point().map_or((b.work.right - b.px(BELL_IN), b.work.bottom + b.px(BELL_BELOW)), |p| (p.x, p.y));
+            let ours = |p: &POINT| monitor(*p).1 == monitor(POINT { x: 0, y: 0 }).1;
+            let bell = crate::tray::bell_point().filter(ours).map_or((b.work.right - b.px(BELL_IN), b.work.bottom + b.px(BELL_BELOW)), |p| (p.x, p.y));
             Motion::ToBell { from, bell }
         }
     };

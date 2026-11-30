@@ -724,7 +724,9 @@ impl View {
                     When::AllDay { first, end } => end > today && first < today + 7,
                 })
                 .collect();
-            ahead.sort_by_key(|e| e.order());
+            // By day first: `order` puts all-day events ahead of timed ones, which only holds
+            // within a day (Friday's all-day event doesn't come before today's 15:30).
+            ahead.sort_by(|a, b| (a.days(&Local).0, a.order()).cmp(&(b.days(&Local).0, b.order())).then_with(|| a.title.cmp(&b.title)));
             // Timed events lead: an all-day one is rarely what comes "next".
             let next = ahead.iter().find(|e| matches!(e.when, When::At { .. })).or(ahead.first()).copied();
             // The next seven days, not the calendar week: on a Saturday, Monday's meetings show.

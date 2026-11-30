@@ -89,7 +89,7 @@ fn badge_colours(accent: Color) -> (Color, Color) {
 }
 
 /// The dot on Windows' battery icon while a device runs low: a red disc at the picture's upper
-/// right (the TAP sets the picture at the icon's upper right). A badge file as the bell's.
+/// right (the TAP sets it at the glyph's upper right). A badge file as the bell's.
 pub fn battery_dot() -> Option<Badge> {
     const SIZE: f32 = 7.0;
     badge_file("lowdot", SIZE + 1.0, |pen, _, _| {

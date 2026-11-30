@@ -528,6 +528,15 @@ unsafe fn show_badge(diagnostics: &xamlom::IXamlDiagnostics, grid: u64, image: O
     let key = image.map_or("", |(path, _)| path);
     crate::part::set_grid_brush(diagnostics, grid, WHO, key, || {
         let (path, scale) = image?;
-        crate::part::image_brush(path, scale, ("Right", "Top"), (1.0, 0.0), 0.0)
+        // The grid is the button's full height and the glyph sits in its middle: placed from the
+        // grid's right edge and middle, moved up by BATTERY_DOT_DROP (relative to its height), so
+        // the dot rides the glyph's corner rather than the grid's top.
+        let height = xaml::actual_size(diagnostics, grid).map_or(0.0, |(_, h)| h);
+        let drop = if height > 0.0 { BATTERY_DOT_DROP / height } else { 0.0 };
+        crate::part::image_brush(path, scale, ("Right", "Center"), (1.0, 0.5), drop)
     });
 }
+
+/// How far the low dot's middle sits from the grid's middle, in DIPs (negative is up): about the
+/// battery glyph's top edge, which is ~10 DIPs tall.
+const BATTERY_DOT_DROP: f64 = -6.0;

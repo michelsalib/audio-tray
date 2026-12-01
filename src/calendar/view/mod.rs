@@ -91,6 +91,9 @@ thread_local! {
     static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
     /// The drawing kit of the last panel, kept for the next (its pictures stay decoded).
     static SPARE_GFX: RefCell<Option<Gfx>> = const { RefCell::new(None) };
+    /// The calendar opens on the view it was left on (the header's Day/Month switch), while the app
+    /// runs.
+    static DAY_VIEW: Cell<bool> = const { Cell::new(false) };
     static FLAGS: Flags = const {
         Flags { open: Cell::new(0), closed_at: Cell::new(None), closing: Cell::new(false), held: Cell::new(false), raising: Cell::new(false) }
     };
@@ -202,9 +205,14 @@ struct View {
     /// Each event's first and last local day, worked out once per reload (a time-zone sum each:
     /// asked for every day of the month on every frame, they cost).
     spans: Vec<(i32, i32)>,
-    /// What the hero and the list show, to open on a click.
+    /// What the hero and the list show, to open on a click (`None`: a day's heading); in the day
+    /// view, the day's events.
     hero: Option<Event>,
-    rows: Vec<Event>,
+    rows: Vec<Option<Event>>,
+    /// The day view is on (the header's switch), and its timeline is still to be scrolled to the
+    /// hours that matter (it opened, or another day was picked).
+    day_view: bool,
+    scroll_due: bool,
     detail: Option<Event>,
     toasts: Vec<Toast>,
     /// Notifications dismissed and collapsing away (still in `toasts` meanwhile), and since when.
@@ -380,6 +388,8 @@ fn make(config: &Config, panel: Panel, windowless: bool) -> Result<View> {
         clocks_at: 0,
         hero: None,
         rows: Vec::new(),
+        day_view: DAY_VIEW.with(Cell::get),
+        scroll_due: true,
         detail: None,
         toasts: Vec::new(),
         leaving: Vec::new(),
@@ -503,6 +513,8 @@ fn empty_input() -> scene::Input {
         month_title: String::new(),
         heads: Default::default(),
         days: Vec::new(),
+        switch: None,
+        day: None,
         hero: None,
         list_title: String::new(),
         rows: Vec::new(),
@@ -599,7 +611,15 @@ impl View {
             (0..42).map(|i| start + i).collect()
         };
         let cells = self.month_cells(&days);
-        let Agenda { hero: hero_view, list_title, rows: row_views, empty } = self.agenda(now);
+        let day_plan = (self.panel == Panel::Calendar && self.day_mode()).then(|| self.day_plan(now));
+        if day_plan.is_some() && std::mem::take(&mut self.scroll_due) {
+            self.list_scroll = self.day_scroll();
+        }
+        let Agenda { hero: hero_view, list_title, rows: row_views, empty } = if day_plan.is_some() {
+            Agenda { hero: None, list_title: String::new(), rows: Vec::new(), empty: String::new() }
+        } else {
+            self.agenda(now)
+        };
 
         let focus = super::schedule::focus_end();
         let focus_label = match focus {
@@ -639,6 +659,8 @@ impl View {
             month_title: capitalised(&locale::month_title(self.month.0, self.month.1)),
             heads: std::array::from_fn(|i| self.weekdays[(self.first_weekday as usize + i) % 7].clone()),
             days: cells,
+            switch: (self.grid() != scene::Grid::None).then_some(self.day_view),
+            day: day_plan,
             hero: hero_view,
             list_title,
             rows: row_views,
@@ -753,19 +775,130 @@ impl View {
             color: e.color,
             joinable: join_now(e, now),
         });
-        let row_views = rows
-            .iter()
-            .map(|e| scene::Row {
-                left: if self.selected == today { week_label(e, today) } else { day_label(e, self.selected) },
-                title: e.title.clone(),
-                color: e.color,
-                right: if self.selected == today { String::new() } else { duration_words(e) },
-                joinable: join_now(e, now),
-            })
-            .collect();
+        let row = |e: &Event, left: String, right: String| scene::Row { left, title: e.title.clone(), color: e.color, right, joinable: join_now(e, now), head: false };
+        let mut row_views = Vec::new();
+        let mut listed = Vec::new();
+        if self.selected == today {
+            // The coming days, each under its heading ("Tomorrow", "Friday"), each event at its time.
+            let mut last = None;
+            for e in &rows {
+                let day = e.days(&Local).0.max(today);
+                if last != Some(day) {
+                    last = Some(day);
+                    let name = match day - today {
+                        0 => t.today.to_string(),
+                        1 => t.tomorrow.to_string(),
+                        _ => capitalised(&locale::format(day, "dddd")),
+                    };
+                    row_views.push(scene::Row { left: String::new(), title: name, color: [0; 3], right: locale::format(day, "d MMM"), joinable: false, head: true });
+                    listed.push(None);
+                }
+                row_views.push(row(e, day_label(e, day), String::new()));
+                listed.push(Some(e.clone()));
+            }
+        } else {
+            for e in rows {
+                row_views.push(row(&e, day_label(&e, self.selected), duration_words(&e)));
+                listed.push(Some(e));
+            }
+        }
         self.hero = hero;
-        self.rows = rows;
+        self.rows = listed;
         Agenda { hero: hero_view, list_title, rows: row_views, empty }
+    }
+
+    /// The day view is shown: switched on, and a grid to switch from (with the agenda alone, the
+    /// list is the view).
+    fn day_mode(&self) -> bool {
+        self.day_view && self.grid() != scene::Grid::None
+    }
+
+    /// The picked day on its timeline: its week, its all-day events, its timed ones in lanes, the
+    /// free time between them, and today the time now. Keeps the day's events to open on a click.
+    fn day_plan(&mut self, now: i64) -> scene::DayPlan {
+        let t = words::words();
+        let day = self.selected;
+        let start = self.week_start(day);
+        let mut week = self.month_cells(&(start..start + 7).collect::<Vec<_>>());
+        for cell in &mut week {
+            cell.dim = false;
+        }
+        let events: Vec<Event> = model::on_day(&self.events, &self.spans, day).into_iter().cloned().collect();
+        // Minutes into the day, within it.
+        let base = day as i64 * DAY;
+        let minute = |at: i64| ((Local.to_local(at) - base) as f32 / 60.0).clamp(0.0, 1440.0);
+        let mut chips = Vec::new();
+        let mut blocks = Vec::new();
+        for (index, e) in events.iter().enumerate() {
+            match e.when {
+                When::At { start, end } if minute(start) > 0.0 || minute(end) < 1440.0 => blocks.push(scene::Block {
+                    index,
+                    title: e.title.clone(),
+                    when: span_words(e),
+                    color: e.color,
+                    start: minute(start),
+                    end: minute(end).max(minute(start) + 15.0).min(1440.0),
+                    lane: 0,
+                    lanes: 1,
+                    joinable: join_now(e, now),
+                }),
+                // All day, or timed across the whole of it.
+                _ => chips.push(scene::Chip { index, title: e.title.clone(), color: e.color }),
+            }
+        }
+        blocks.sort_by(|a, b| a.start.total_cmp(&b.start).then(b.end.total_cmp(&a.end)));
+        let placed = scene::lanes(&blocks.iter().map(|b| (b.start, b.end)).collect::<Vec<_>>());
+        for (b, (lane, lanes)) in blocks.iter_mut().zip(placed) {
+            b.lane = lane;
+            b.lanes = lanes;
+        }
+        // The free time between events: an hour or more where nothing is.
+        let mut free = Vec::new();
+        let mut busy_until: Option<f32> = None;
+        for b in &blocks {
+            if let Some(until) = busy_until.filter(|u| b.start - u >= 60.0) {
+                // To the quarter hour: "Free · 5 h", "Free · 1 h 15".
+                free.push((until, b.start, (t.free)(((b.start - until) / 15.0).round() as i64 * 15)));
+            }
+            busy_until = Some(busy_until.map_or(b.end, |u| u.max(b.end)));
+        }
+        let now_at = (day == time::today()).then(|| (minute(now), locale::clock(time::second_of_day(Local.to_local(now)))));
+        self.hero = None;
+        self.rows = events.into_iter().map(Some).collect();
+        scene::DayPlan {
+            // Today's date is the header's already: then the month, else the day picked.
+            title: if day == self.today {
+                let (y, m, _) = time::civil_from_days(day);
+                capitalised(&locale::month_title(y, m))
+            } else {
+                capitalised(&locale::day_title(day))
+            },
+            week,
+            chips,
+            blocks,
+            hours: (0..=24).map(|h| locale::clock(h % 24 * 3600)).collect(),
+            now: now_at,
+            free,
+        }
+    }
+
+    /// Where the day's timeline opens: an hour before now today, else a little before the day's
+    /// first event, else at 8:00.
+    fn day_scroll(&self) -> f32 {
+        let base = self.selected as i64 * DAY;
+        let minutes = if self.selected == time::today() {
+            (Local.to_local(time::now()) - base) / 60 - 60
+        } else {
+            model::on_day(&self.events, &self.spans, self.selected)
+                .iter()
+                .filter_map(|e| match e.when {
+                    When::At { start, .. } => Some((Local.to_local(start) - base) / 60 - 30),
+                    When::AllDay { .. } => None,
+                })
+                .find(|m| *m > -30)
+                .unwrap_or(8 * 60)
+        };
+        minutes.max(0) as f32 / 60.0 * scene::HOUR_H
     }
 
     /// Become the other card where the panel stands (the clock's or the bell's, clicked while the
@@ -928,6 +1061,7 @@ impl View {
     fn select(&mut self, day: i32) {
         if day != self.selected {
             self.list_scroll = 0.0;
+            self.scroll_due = true;
             self.detail = None;
         }
         self.selected = day;
@@ -1073,14 +1207,31 @@ impl View {
             Hit::Today => {
                 self.today = time::today();
                 self.select(self.today);
+                // Back to the time now on the timeline too.
+                self.scroll_due = true;
             }
+            // A week at a time in the day view.
+            Hit::Prev if self.day_mode() => self.select(self.selected - 7),
+            Hit::Next if self.day_mode() => self.select(self.selected + 7),
             Hit::Prev => self.show_month(-1),
             Hit::Next => self.show_month(1),
             Hit::Day(day) => self.select(day),
+            Hit::ShowDay | Hit::ShowMonth => {
+                self.day_view = hit == Hit::ShowDay;
+                DAY_VIEW.with(|d| d.set(self.day_view));
+                self.list_scroll = 0.0;
+                self.scroll_due = true;
+                // The month shown is the picked day's.
+                let (y, m, _) = time::civil_from_days(self.selected);
+                if (y, m) != self.month {
+                    self.month = (y, m);
+                    self.fetch();
+                }
+            }
             Hit::Hero => self.detail = self.hero.clone(),
             Hit::HeroJoin => return open(self.hero.as_ref()?.join.clone()?),
-            Hit::Row(i) => self.detail = self.rows.get(i).cloned(),
-            Hit::Join(i) => return open(self.rows.get(i)?.join.clone()?),
+            Hit::Row(i) => self.detail = self.rows.get(i).cloned().flatten(),
+            Hit::Join(i) => return open(self.rows.get(i)?.as_ref()?.join.clone()?),
             Hit::Back => self.detail = None,
             Hit::DetailJoin => return open(self.detail.as_ref()?.join.clone()?),
             Hit::DetailOpen => return open(self.detail.as_ref()?.link.clone()?),
@@ -1261,8 +1412,12 @@ impl View {
             self.list_scroll = (self.list_scroll - notches * SCROLL_STEP).clamp(0.0, max);
         } else if delta != 0 && matches!(self.scene.hit(x, y), Some(Hit::Day(_) | Hit::Prev | Hit::Next)) {
             // Over the month, as in the shell's calendar: a notch is a month (not over the rest of
-            // the card, an event's details least of all).
-            self.show_month(if delta > 0 { -1 } else { 1 });
+            // the card, an event's details least of all); over the day view's week, a week.
+            if self.day_mode() {
+                self.select(self.selected + if delta > 0 { -7 } else { 7 });
+            } else {
+                self.show_month(if delta > 0 { -1 } else { 1 });
+            }
         } else {
             return;
         }
@@ -1541,6 +1696,34 @@ pub fn preview(config: &Config, panel: Panel) {
             DispatchMessageW(&msg);
         }
         refresh_if_done();
+    }
+}
+
+/// Dev: the calendar card drawn off screen, its month view and its day view, as PNGs in `dir`
+/// (after a fetch of the config's sources, up to half a minute). No window shows.
+#[cfg(feature = "dev")]
+pub fn snapshot(config: &Config, dir: &std::path::Path) {
+    let setup = config.calendar.setup();
+    if super::has_sources(&setup) {
+        let (y, m, _) = time::civil_from_days(time::today());
+        super::fetch(&setup, super::days_around(y, m), false);
+        let begun = Instant::now();
+        while super::fetching() && begun.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    for (name, day) in [("month", false), ("day", true)] {
+        let Ok(mut view) = make(config, Panel::Calendar, true) else { return };
+        view.day_view = day;
+        view.reload();
+        view.place();
+        view.draw_frame();
+        let path = dir.join(format!("calendar-{name}.png"));
+        let saved = view.gfx.borrow().save_png(&path);
+        match saved {
+            Ok(()) => println!("calendar: drew {}", path.display()),
+            Err(e) => eprintln!("calendar: could not save {} ({e:#})", path.display()),
+        }
     }
 }
 

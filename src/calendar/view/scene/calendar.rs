@@ -21,6 +21,8 @@ pub(super) const MONTH_TITLE_H: f32 = 32.0;
 pub(super) const WEEKDAYS_H: f32 = 22.0;
 pub(super) const WEEKS: f32 = 6.0;
 pub(super) const GRID_GAP: f32 = 4.0;
+/// A day's heading in the grouped list ("Tomorrow"), shorter than a row.
+pub(super) const HEAD_H: f32 = 26.0;
 
 /// The calendar card's height, the list's rows at most `rows`, with the next event or not.
 pub(super) fn main_height(input: &Input, rows: usize, hero: bool) -> f32 {
@@ -43,6 +45,9 @@ pub(super) fn main_height(input: &Input, rows: usize, hero: bool) -> f32 {
 /// next event (left out when even one row would not fit with it).
 pub(super) fn calendar_plan(input: &Input) -> (f32, usize, bool) {
     let room = input.room;
+    if let Some(plan) = input.day.as_ref().filter(|_| input.detail.is_none()) {
+        return (day_height(input, plan).0, 0, false);
+    }
     let hero = input.hero.is_some() && main_height(input, 1, true) <= room;
     let mut rows = input.rows.len().clamp(1, input.rows_max.max(1));
     while rows > 1 && main_height(input, rows, hero) > room {
@@ -71,15 +76,29 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
     ink.text(R::new(x, y + 16.0, 220.0, 28.0), input.date.clone(), Font::Big, if lit { Ink::Accent } else { Ink::Text }, Align::Left);
     let edge = card.right() - PAD + 12.0;
     if !input.clocks.is_empty() {
-        // On the weekday's line, at the card's edge: the big date beneath keeps its room (with
-        // two clocks, they ran into it).
+        // On the weekday's line: the big date beneath keeps its room (with two clocks, they ran
+        // into it). At the card's edge, or with the Day/Month switch there, after the weekday (over
+        // the switch, it was cramped).
         let tw = (text_w(&input.clocks, Font::Caption) + 4.0).min(edge - 12.0 - x - 90.0).max(40.0);
-        let r = R::new(edge - 12.0 - tw, y - 2.0, tw, 18.0);
+        let r = if input.switch.is_some() {
+            let after = x + text_w(&input.weekday, Font::Caption) + 16.0;
+            R::new(after, y - 1.0, (edge - 12.0 - after).min(tw), 18.0)
+        } else {
+            R::new(edge - 12.0 - tw, y - 2.0, tw, 18.0)
+        };
         ink.hit(r, Hit::Clocks);
-        let tint = if ink.lit(Hit::Clocks) { Ink::Accent } else { Ink::Text2 };
-        ink.text(r, input.clocks.clone(), Font::Caption, tint, Align::Right);
+        let tint = if ink.lit(Hit::Clocks) { Ink::Accent } else if input.switch.is_some() { Ink::Text3 } else { Ink::Text2 };
+        ink.text(r, input.clocks.clone(), Font::Caption, tint, if input.switch.is_some() { Align::Left } else { Align::Right });
+    }
+    if let Some(day) = input.switch {
+        // Centred on the weekday and the date together.
+        switch(ink, card.right() - PAD, y + (DATE_H - 28.0) / 2.0, day);
     }
     y += DATE_H + DATE_GAP;
+
+    if let Some(plan) = &input.day {
+        return day_body(ink, card, input, plan, y);
+    }
 
     // The month; nothing with the agenda alone.
     if input.grid != Grid::None {
@@ -108,37 +127,30 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
     y += LIST_GAP;
     ink.text(R::new(x, y, w, 20.0), input.list_title.clone(), Font::CaptionStrong, Ink::Text2, Align::Left);
     y += LIST_TITLE_H;
-    if let Notice::Problem(problem) = &input.notice {
-        // A source failed: a line of its own, in the accent, a link to where it is mended (the
-        // events under it may be old).
-        let r = R::new(x, y, w, PROBLEM_H - 4.0);
-        ink.hit(r, Hit::Settings);
-        ink.glyph(R::new(r.x, r.y, 16.0, r.h), '\u{E7BA}', Font::IconSmall, Ink::Accent);
-        let tint = if ink.lit(Hit::Settings) { Ink::Text } else { Ink::Accent };
-        ink.text(R::new(r.x + 24.0, r.y, r.w - 24.0, r.h), format!("{problem} \u{2192}"), Font::Caption, tint, Align::Left);
-        y += PROBLEM_H;
+    if matches!(input.notice, Notice::Problem(_)) {
+        y = problem_line(ink, input, x, y, w);
     }
     let area = R::new(card.x, y, card.w, rows.max(1) as f32 * ROW_H);
-    let max = (input.rows.len() as f32 * ROW_H - area.h).max(0.0);
+    let content: f32 = input.rows.iter().map(row_height).sum();
+    let max = (content - area.h).max(0.0);
     let scroll = input.list_scroll.clamp(0.0, max);
     if input.rows.is_empty() {
-        let line = R::new(x, y, w, ROW_H);
-        match &input.notice {
-            Notice::NoSources => {
-                ink.hit(line, Hit::Settings);
-                let tint = if ink.lit(Hit::Settings) { Ink::Accent } else { Ink::Text2 };
-                ink.text(line, words().connect, Font::Body, tint, Align::Left);
-            }
-            Notice::Loading => ink.text(line, words().loading, Font::Body, Ink::Text3, Align::Left),
-            _ => ink.text(line, input.empty.clone(), Font::Body, Ink::Text3, Align::Left),
-        }
+        empty_line(ink, input, R::new(x, y, w, ROW_H));
     }
     // The when column as wide as its longest label (12-hour times are longer), within reason.
-    let left_w = input.rows.iter().map(|r| text_w(&r.left, Font::Caption) + 4.0).fold(76.0, f32::max).min(120.0);
+    let left_w = input.rows.iter().filter(|r| !r.head).map(|r| text_w(&r.left, Font::Caption) + 4.0).fold(76.0, f32::max).min(120.0);
     ink.draw(area, Draw::Clip);
+    let mut ry = area.y - scroll;
     for (i, row) in input.rows.iter().enumerate() {
-        let r = R::new(x - 6.0, area.y + i as f32 * ROW_H - scroll, w + 12.0, ROW_H);
+        let r = R::new(x - 6.0, ry, w + 12.0, row_height(row));
+        ry += r.h;
         if r.bottom() <= area.y || r.y >= area.bottom() {
+            continue;
+        }
+        if row.head {
+            // A day's heading: its name, and its date on the right.
+            ink.text(R::new(x, r.y + 6.0, w - 120.0, 20.0), row.title.clone(), Font::CaptionStrong, Ink::Text2, Align::Left);
+            ink.text(R::new(x + w - 120.0, r.y + 6.0, 120.0, 20.0), row.right.clone(), Font::Caption, Ink::Text3, Align::Right);
             continue;
         }
         ink.plate(r, Hit::Row(i), 4.0);
@@ -154,10 +166,59 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
         }
     }
     ink.draw(area, Draw::Unclip);
-    scrollbar(ink, area, input.rows.len() as f32 * ROW_H, scroll);
+    scrollbar(ink, area, content, scroll);
 
     footer(ink, card, '\u{E787}', words().date_settings);
     Some((area, max))
+}
+
+/// A row's height in the list: a day's heading is shorter.
+fn row_height(row: &Row) -> f32 {
+    if row.head { HEAD_H } else { ROW_H }
+}
+
+/// A source failed: a line of its own, in the accent, a link to where it is mended (the events
+/// under it may be old). Returns where it ends.
+pub(super) fn problem_line(ink: &mut Layout, input: &Input, x: f32, y: f32, w: f32) -> f32 {
+    let Notice::Problem(problem) = &input.notice else { return y };
+    let r = R::new(x, y, w, PROBLEM_H - 4.0);
+    ink.hit(r, Hit::Settings);
+    ink.glyph(R::new(r.x, r.y, 16.0, r.h), '\u{E7BA}', Font::IconSmall, Ink::Accent);
+    let tint = if ink.lit(Hit::Settings) { Ink::Text } else { Ink::Accent };
+    ink.text(R::new(r.x + 24.0, r.y, r.w - 24.0, r.h), format!("{problem} \u{2192}"), Font::Caption, tint, Align::Left);
+    y + PROBLEM_H
+}
+
+/// What an empty list says: where to connect a calendar, that it loads, or that there is nothing.
+pub(super) fn empty_line(ink: &mut Layout, input: &Input, line: R) {
+    match &input.notice {
+        Notice::NoSources => {
+            ink.hit(line, Hit::Settings);
+            let tint = if ink.lit(Hit::Settings) { Ink::Accent } else { Ink::Text2 };
+            ink.text(line, words().connect, Font::Body, tint, Align::Left);
+        }
+        Notice::Loading => ink.text(line, words().loading, Font::Body, Ink::Text3, Align::Left),
+        _ => ink.text(line, input.empty.clone(), Font::Body, Ink::Text3, Align::Left),
+    }
+}
+
+/// The header's Day/Month switch, its right edge at `right`: the view shown in the accent.
+fn switch(ink: &mut Layout, right: f32, y: f32, day: bool) {
+    let t = words();
+    let half = (text_w(t.day_view, Font::CaptionStrong).max(text_w(t.month_view, Font::CaptionStrong)) + 20.0).max(48.0);
+    let whole = R::new(right - 2.0 * half - 4.0, y, 2.0 * half + 4.0, 28.0);
+    ink.draw(whole, Draw::Outline { ink: Ink::Text3, radius: 6.0 });
+    for (n, (label, hit, on)) in [(t.day_view, Hit::ShowDay, day), (t.month_view, Hit::ShowMonth, !day)].into_iter().enumerate() {
+        let r = R::new(whole.x + 2.0 + n as f32 * half, y + 2.0, half, 24.0);
+        if on {
+            let fill = ink.accent(hit);
+            ink.draw(r, Draw::Rect { fill, radius: 4.0 });
+            ink.hit(r, hit);
+        } else {
+            ink.plate(r, hit, 4.0);
+        }
+        ink.text(r, label, if on { Font::CaptionStrong } else { Font::Caption }, if on { Ink::OnAccent } else { Ink::Text }, Align::Center);
+    }
 }
 
 /// A day cell's height and its circle's size, for the grid.
@@ -178,17 +239,10 @@ pub(super) fn grid_height(input: &Input) -> f32 {
 }
 
 /// The month's days from `y`, with week numbers when asked. Returns where it ends.
-pub(super) fn days_grid(ink: &mut Layout, card: R, input: &Input, mut y: f32) -> f32 {
+pub(super) fn days_grid(ink: &mut Layout, card: R, input: &Input, y: f32) -> f32 {
     let x = card.x + PAD;
     let w = card.w - 2.0 * PAD;
-    ink.text(R::new(x, y, w - 72.0, 28.0), input.month_title.clone(), Font::Strong, Ink::Text, Align::Left);
-    let next = R::new(card.right() - PAD - 28.0, y, 28.0, 28.0);
-    let prev = R::new(next.x - 32.0, y, 28.0, 28.0);
-    ink.plate(prev, Hit::Prev, prev.h / 2.0);
-    ink.glyph(prev, '\u{E76B}', Font::IconSmall, Ink::Text2);
-    ink.plate(next, Hit::Next, next.h / 2.0);
-    ink.glyph(next, '\u{E76C}', Font::IconSmall, Ink::Text2);
-    y += MONTH_TITLE_H;
+    let mut y = month_title_row(ink, card, &input.month_title, y);
     // Week numbers in a narrow column of their own, before Monday (or the week's first day).
     let numbers = if input.week_numbers.is_empty() { 0.0 } else { 22.0 };
     let gx = x + numbers;
@@ -202,26 +256,46 @@ pub(super) fn days_grid(ink: &mut Layout, card: R, input: &Input, mut y: f32) ->
         ink.text(R::new(x, y + row as f32 * cell_h + 2.0, numbers - 4.0, d), number.to_string(), Font::Tiny, Ink::Text3, Align::Left);
     }
     for (i, cell) in input.days.iter().enumerate() {
-        let r = R::new(gx + (i % 7) as f32 * col, y + (i / 7) as f32 * cell_h, col, cell_h);
-        let circle = R::new(r.x + (r.w - d) / 2.0, r.y + 2.0, d, d);
-        if cell.today {
-            ink.draw(circle, Draw::Rect { fill: Fill::Accent, radius: d / 2.0 });
-        } else if ink.lit(Hit::Day(cell.day)) {
-            ink.draw(circle, Draw::Rect { fill: Fill::Hover, radius: d / 2.0 });
-        }
-        if cell.selected && !cell.today {
-            ink.draw(circle, Draw::Outline { ink: Ink::Accent, radius: d / 2.0 });
-        }
-        let color = if cell.today { Ink::OnAccent } else if cell.dim { Ink::Text3 } else { Ink::Text };
-        ink.text(circle, cell.label.clone(), Font::Body, color, Align::Center);
-        if cell.busy > 0 {
-            let bw = if cell.busy > 1 { 10.0 } else { 4.0 };
-            let mark = R::new(r.x + (r.w - bw) / 2.0, (circle.bottom() + 3.0).min(r.bottom() - 4.0), bw, 4.0);
-            ink.draw(mark, Draw::Rect { fill: if cell.today { Fill::Accent } else { Fill::Mark }, radius: 2.0 });
-        }
-        ink.hit(r, Hit::Day(cell.day));
+        day_cell(ink, R::new(gx + (i % 7) as f32 * col, y + (i / 7) as f32 * cell_h, col, cell_h), cell, d);
     }
     y + WEEKS * cell_h + GRID_GAP
+}
+
+/// The month's (or the day's) title and the arrows to the month (or week) before and after.
+/// Returns where it ends.
+pub(super) fn month_title_row(ink: &mut Layout, card: R, title: &str, y: f32) -> f32 {
+    let x = card.x + PAD;
+    let w = card.w - 2.0 * PAD;
+    ink.text(R::new(x, y, w - 72.0, 28.0), title, Font::Strong, Ink::Text, Align::Left);
+    let next = R::new(card.right() - PAD - 28.0, y, 28.0, 28.0);
+    let prev = R::new(next.x - 32.0, y, 28.0, 28.0);
+    ink.plate(prev, Hit::Prev, prev.h / 2.0);
+    ink.glyph(prev, '\u{E76B}', Font::IconSmall, Ink::Text2);
+    ink.plate(next, Hit::Next, next.h / 2.0);
+    ink.glyph(next, '\u{E76C}', Font::IconSmall, Ink::Text2);
+    y + MONTH_TITLE_H
+}
+
+/// A day in cell `r`: its number in a circle `d` across (the accent's today, ringed when picked),
+/// and a mark under it when it is busy.
+pub(super) fn day_cell(ink: &mut Layout, r: R, cell: &DayCell, d: f32) {
+    let circle = R::new(r.x + (r.w - d) / 2.0, r.y + 2.0, d, d);
+    if cell.today {
+        ink.draw(circle, Draw::Rect { fill: Fill::Accent, radius: d / 2.0 });
+    } else if ink.lit(Hit::Day(cell.day)) {
+        ink.draw(circle, Draw::Rect { fill: Fill::Hover, radius: d / 2.0 });
+    }
+    if cell.selected && !cell.today {
+        ink.draw(circle, Draw::Outline { ink: Ink::Accent, radius: d / 2.0 });
+    }
+    let color = if cell.today { Ink::OnAccent } else if cell.dim { Ink::Text3 } else { Ink::Text };
+    ink.text(circle, cell.label.clone(), Font::Body, color, Align::Center);
+    if cell.busy > 0 {
+        let bw = if cell.busy > 1 { 10.0 } else { 4.0 };
+        let mark = R::new(r.x + (r.w - bw) / 2.0, (circle.bottom() + 3.0).min(r.bottom() - 4.0), bw, 4.0);
+        ink.draw(mark, Draw::Rect { fill: if cell.today { Fill::Accent } else { Fill::Mark }, radius: 2.0 });
+    }
+    ink.hit(r, Hit::Day(cell.day));
 }
 
 /// One event's details, in place of the calendar.

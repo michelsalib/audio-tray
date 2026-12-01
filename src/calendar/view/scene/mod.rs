@@ -16,10 +16,13 @@ use super::words::words;
 mod banner;
 mod batteries;
 mod calendar;
+mod day;
 mod notification;
 pub use banner::*;
 use batteries::*;
 use calendar::*;
+pub use day::{lanes, HOUR_H};
+use day::*;
 use notification::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -207,6 +210,9 @@ pub enum Hit {
     /// Windows' own settings for what the card shows (the footer's labelled link).
     WindowsSettings,
     Clocks,
+    /// The header's switch: the day's timeline, or the month and its list.
+    ShowDay,
+    ShowMonth,
     /// A banner's quick reaction (an emoji sent as the reply), by its place.
     Quick(usize, usize),
 }
@@ -344,6 +350,49 @@ pub struct Row {
     pub color: [u8; 3],
     pub right: String,
     pub joinable: bool,
+    /// A day's heading over its events (its name the title, its date on the right): no target.
+    pub head: bool,
+}
+
+/// The day view: the week it is in, its events, its hours.
+pub struct DayPlan {
+    /// The picked day, in words ("Wednesday 2 December").
+    pub title: String,
+    /// Its week's seven days.
+    pub week: Vec<DayCell>,
+    pub chips: Vec<Chip>,
+    /// By start.
+    pub blocks: Vec<Block>,
+    /// The hours' labels, midnight to midnight (25).
+    pub hours: Vec<String>,
+    /// Today: the minute of the day it is, and that time in words.
+    pub now: Option<(f32, String)>,
+    /// The free time between events: from, to (minutes of the day), and how long, in words.
+    pub free: Vec<(f32, f32, String)>,
+}
+
+/// An all-day event (or one that takes the whole day), over the timeline.
+pub struct Chip {
+    /// Its place in the view's list of the day's events (a click opens it).
+    pub index: usize,
+    pub title: String,
+    pub color: [u8; 3],
+}
+
+/// A timed event on the timeline.
+pub struct Block {
+    pub index: usize,
+    pub title: String,
+    /// Its times, in words.
+    pub when: String,
+    pub color: [u8; 3],
+    /// Minutes into the day, within it.
+    pub start: f32,
+    pub end: f32,
+    /// Its lane among the events it overlaps, and how many lanes they take ([`lanes`]).
+    pub lane: u8,
+    pub lanes: u8,
+    pub joinable: bool,
 }
 
 pub struct Detail {
@@ -411,6 +460,10 @@ pub struct Input {
     pub heads: [String; 7],
     /// The month's six weeks (empty without the grid).
     pub days: Vec<DayCell>,
+    /// The header's Day/Month switch, `true` on Day; `None`: no switch (no grid to switch to).
+    pub switch: Option<bool>,
+    /// The day view, in place of the month, the next event and the list.
+    pub day: Option<DayPlan>,
     pub hero: Option<Hero>,
     pub list_title: String,
     pub rows: Vec<Row>,
@@ -712,6 +765,8 @@ fn tip_text(hit: Hit, input: &Input) -> Option<String> {
     Some(match hit {
         Hit::Quiet if input.quiet => t.turn_off_dnd,
         Hit::Quiet => t.do_not_disturb,
+        Hit::Prev if input.day.is_some() => t.previous_week,
+        Hit::Next if input.day.is_some() => t.next_week,
         Hit::Prev => t.previous_month,
         Hit::Next => t.next_month,
         Hit::Settings => t.settings,
@@ -823,6 +878,8 @@ mod tests {
             month_title: "November 2026".into(),
             heads: std::array::from_fn(|i| format!("d{i}")),
             days: month(),
+            switch: Some(false),
+            day: None,
             hero: None,
             list_title: "Later this week".into(),
             rows: Vec::new(),
@@ -1058,7 +1115,7 @@ mod tests {
     #[test]
     fn rows_scroll_and_join_buttons_are_their_own_targets() {
         let mut i = input();
-        i.rows = (0..8).map(|n| Row { left: "Mon".into(), title: format!("e{n}"), color: [0; 3], right: String::new(), joinable: n == 0 }).collect();
+        i.rows = (0..8).map(|n| Row { left: "Mon".into(), title: format!("e{n}"), color: [0; 3], right: String::new(), joinable: n == 0, head: false }).collect();
         let s = build(&i);
         let (area, max) = s.list_view.unwrap();
         assert!(max > 0.0 && area.h <= 5.0 * ROW_H);
@@ -1105,10 +1162,56 @@ mod tests {
         assert!(with.items.iter().any(|(_, d)| matches!(d, Draw::Text { text, .. } if text == "47")));
     }
 
+    fn day_plan() -> DayPlan {
+        let block = |index: usize, start: f32, end: f32, lane: u8, lanes: u8| Block { index, title: format!("e{index}"), when: String::new(), color: [1, 2, 3], start, end, lane, lanes, joinable: false };
+        DayPlan {
+            title: "Tuesday 1 December".into(),
+            week: month().into_iter().take(7).collect(),
+            chips: vec![Chip { index: 0, title: "Birthday".into(), color: [4, 5, 6] }],
+            blocks: vec![block(1, 600.0, 630.0, 0, 2), block(2, 610.0, 700.0, 1, 2), block(3, 930.0, 960.0, 0, 1)],
+            hours: (0..=24).map(|h| format!("{h:02}:00")).collect(),
+            now: Some((615.0, "10:15".into())),
+            free: vec![(700.0, 930.0, "Free · 3 h 45".into())],
+        }
+    }
+
+    /// The day view: the week's days and its events are targets, overlapping events side by side,
+    /// the timeline scrolls through the day, and the card fits the screen.
+    #[test]
+    fn the_day_view_lays_out_its_week_and_its_events() {
+        let mut i = Input { day: Some(day_plan()), switch: Some(true), list_scroll: 9.5 * HOUR_H, ..input() };
+        let s = build(&i);
+        assert!((0..7).all(|n| has(&s, Hit::Day(100 + n))), "the week");
+        assert!(!has(&s, Hit::Day(107)), "the week alone, not the month");
+        assert!(has(&s, Hit::ShowDay) && has(&s, Hit::ShowMonth) && has(&s, Hit::Prev));
+        let at = |n: usize| s.hits.iter().find(|(_, h)| *h == Hit::Row(n)).map(|(r, _)| *r);
+        let (a, b) = (at(1).unwrap(), at(2).unwrap());
+        assert!(a.right() <= b.x + 0.5 && (a.y - b.y).abs() < 20.0, "side by side: {a:?} {b:?}");
+        assert!(at(0).is_some(), "the all-day chip");
+        let (area, max) = s.list_view.unwrap();
+        assert!(max > 0.0 && area.h <= 10.0 * HOUR_H + 0.5);
+        assert!(s.items.iter().any(|(_, d)| matches!(d, Draw::Text { text, .. } if text == "10:15")), "the time now");
+        assert!((s.main.h - natural_height(&i)).abs() < 0.5);
+        i.room = 500.0;
+        let short = build(&i);
+        assert!(short.main.h <= 500.0 + 0.5 && short.list_view.unwrap().0.h < area.h, "a short screen: fewer hours");
+    }
+
+    /// Grouped by day: a heading takes no click, and the events under it keep their own.
+    #[test]
+    fn day_headings_in_the_list_are_no_targets() {
+        let mut i = input();
+        let row = |title: &str, head: bool| Row { left: String::new(), title: title.into(), color: [0; 3], right: String::new(), joinable: false, head };
+        i.rows = vec![row("Today", true), row("Sync", false), row("Tomorrow", true), row("Stand-up", false)];
+        let s = build(&i);
+        assert!(!has(&s, Hit::Row(0)) && !has(&s, Hit::Row(2)));
+        assert!(has(&s, Hit::Row(1)) && has(&s, Hit::Row(3)));
+    }
+
     #[test]
     fn the_agenda_rows_setting_caps_the_list() {
         let mut i = input();
-        i.rows = (0..8).map(|n| Row { left: "Mon".into(), title: format!("e{n}"), color: [0; 3], right: String::new(), joinable: false }).collect();
+        i.rows = (0..8).map(|n| Row { left: "Mon".into(), title: format!("e{n}"), color: [0; 3], right: String::new(), joinable: false, head: false }).collect();
         i.rows_max = 3;
         let (area, _) = build(&i).list_view.unwrap();
         assert!((area.h - 3.0 * ROW_H).abs() < 0.5);

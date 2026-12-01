@@ -55,16 +55,6 @@ pub(super) fn span_words(event: &Event) -> String {
     }
 }
 
-/// A row's day and time in the week's list: "Mon 09:15", "Tue".
-pub(super) fn week_label(event: &Event, today: i32) -> String {
-    let (first, _) = event.days(&Local);
-    let day = if first <= today { words::words().today.to_string() } else { capitalised(&locale::format(first, "ddd")).trim_end_matches('.').to_string() };
-    match event.when {
-        When::At { start, .. } => format!("{day} {}", locale::clock(time::second_of_day(Local.to_local(start)))),
-        When::AllDay { .. } => day,
-    }
-}
-
 /// A row's time on its day: "09:15", "All day".
 pub(super) fn day_label(event: &Event, day: i32) -> String {
     match event.when {

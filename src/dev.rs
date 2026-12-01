@@ -95,6 +95,7 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
             };
             crate::calendar::preview(&config, panel);
         }
+        Some("--calendar-png") => crate::calendar::snapshot(&Config::load(), std::path::Path::new(args.get(1).map_or(".", String::as_str))),
         Some("--activator") => crate::calendar::rich::print_activator(args.get(1).map_or("", String::as_str)),
         Some("--payloads") => crate::calendar::rich::print_latest(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(5))?,
         Some("--click-notification") => crate::calendar::preview_click(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0), args.get(2).is_some_and(|a| a == "dry")),

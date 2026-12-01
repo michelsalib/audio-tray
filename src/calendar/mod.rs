@@ -626,6 +626,12 @@ pub fn preview(config: &crate::config::Config, panel: Panel) {
     view::preview(config, panel);
 }
 
+/// Dev: the calendar's month and day views drawn to PNGs in `dir` ([`view::snapshot`]).
+#[cfg(feature = "dev")]
+pub fn snapshot(config: &crate::config::Config, dir: &std::path::Path) {
+    view::snapshot(config, dir);
+}
+
 /// Win+Alt+D and Win+N (Windows' shortcuts for its calendar and notification centre) open the
 /// calendar and the notifications while this is on, taken by the tray's keyboard hook (installed
 /// only then; Win+N only while the notifications are on).

@@ -171,8 +171,9 @@ pub(super) struct Gfx {
     batteries: RefCell<Vec<(BatteryKey, ID2D1Bitmap, bool)>>,
 }
 
-/// A battery icon style's picture: the style, its pixel size and the low level it is toned for.
-type BatteryKey = (crate::config::BatteryIconStyle, u32, u8);
+/// A battery icon style's picture: the style, its pixel size, the low level it is toned for and
+/// whether a good level takes the accent.
+type BatteryKey = (crate::config::BatteryIconStyle, u32, u8, bool);
 
 /// What the pointer is doing, for hover and press states.
 #[derive(Clone, Copy, Default)]
@@ -942,12 +943,13 @@ fn picture_of(pen: &Pen, s: &Scene, picture: layout::Picture, r: R, a: f32) {
 fn battery_icon_picture(pen: &Pen, s: &Scene, style: crate::config::BatteryIconStyle, r: R, a: f32) {
     const ICON: f32 = 44.0;
     let px = (ICON * pen.scale).round() as u32;
-    let key = (style, px, s.model.config.batteries.low_at);
+    let b = &s.model.config.batteries;
+    let key = (style, px, b.low_at, b.icon_accent);
     let cached = pen.gfx.batteries.borrow().iter().find(|(k, ..)| *k == key).map(|(_, b, light)| (b.clone(), *light));
     let (bitmap, light) = match cached {
         Some(found) => found,
         None => {
-            let (rgba, light) = crate::tray::battery::preview(style, key.2, px);
+            let (rgba, light) = crate::tray::battery::preview(style, key.2, key.3, px);
             let Some(b) = pen.rgba_bitmap(&rgba, px, px) else { return };
             pen.gfx.batteries.borrow_mut().push((key, b.clone(), light));
             (b, light)

@@ -285,11 +285,13 @@ pub struct Batteries {
     pub taskbar_icon: bool,
     /// How Audio Tray's own battery icon draws the devices: bars or rings.
     pub icon_style: BatteryIconStyle,
+    /// Audio Tray's own battery icon paints a good level in the Windows accent, not green.
+    pub icon_accent: bool,
 }
 
 impl Default for Batteries {
     fn default() -> Self {
-        Self { enabled: true, flyout: true, tooltip: true, toast: true, low_at: 20, taskbar_icon: true, icon_style: BatteryIconStyle::Bars }
+        Self { enabled: true, flyout: true, tooltip: true, toast: true, low_at: 20, taskbar_icon: true, icon_style: BatteryIconStyle::Bars, icon_accent: false }
     }
 }
 
@@ -511,6 +513,8 @@ pub enum BatteryIconStyle {
     /// A bar per device, stacked.
     #[default]
     Bars,
+    /// A bar per device standing up, side by side, filled from the bottom.
+    Columns,
     /// A ring per device, nested, filled clockwise from the top.
     Rings,
     /// A bubble per device, filled from the bottom like a glass.
@@ -523,7 +527,7 @@ pub enum BatteryIconStyle {
 
 impl BatteryIconStyle {
     /// In Settings' order: a mark per device, then the lowest one.
-    pub const ALL: [BatteryIconStyle; 5] = [BatteryIconStyle::Bars, BatteryIconStyle::Rings, BatteryIconStyle::Bubbles, BatteryIconStyle::Battery, BatteryIconStyle::Number];
+    pub const ALL: [BatteryIconStyle; 6] = [BatteryIconStyle::Bars, BatteryIconStyle::Columns, BatteryIconStyle::Rings, BatteryIconStyle::Bubbles, BatteryIconStyle::Battery, BatteryIconStyle::Number];
 }
 
 /// How the music tile draws into the player's taskbar button.

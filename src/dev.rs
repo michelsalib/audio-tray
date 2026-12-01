@@ -233,17 +233,22 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
         Some("--batteries") => crate::batteries::trace(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
         Some("--battery-icon") => {
             // Audio Tray's own battery icon (a desktop's), each style for one, two and three devices,
-            // as raw RGBA files: <dir>/battery-<style>-<n>-<size>.rgba
+            // on a dark and a light taskbar, in green and in the accent, as raw RGBA files:
+            // <dir>/battery-<style>-<n>-<dark|light>-<green|accent>-<size>.rgba
             use crate::tray::battery::render::Style;
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", String::as_str));
             let cases: [&[u8]; 3] = [&[78], &[35, 78], &[12, 35, 78]];
-            let styles = [(Style::Bars, "bars"), (Style::Rings, "rings"), (Style::Bubbles, "bubbles"), (Style::Battery, "battery"), (Style::Number, "number")];
+            let styles = [(Style::Bars, "bars"), (Style::Columns, "columns"), (Style::Rings, "rings"), (Style::Bubbles, "bubbles"), (Style::Battery, "battery"), (Style::Number, "number")];
             for (style, label) in styles {
                 for levels in cases {
-                    let (rgba, size) = crate::tray::battery::icon_pixels(style, levels, 20);
-                    let name = format!("battery-{label}-{}-{size}.rgba", levels.len());
-                    std::fs::write(dir.join(&name), rgba)?;
-                    println!("{name}");
+                    for (light, theme) in [(false, "dark"), (true, "light")] {
+                        for (accent, paint) in [(false, "green"), (true, "accent")] {
+                            let (rgba, size) = crate::tray::battery::icon_pixels(style, levels, 20, light, accent);
+                            let name = format!("battery-{label}-{}-{theme}-{paint}-{size}.rgba", levels.len());
+                            std::fs::write(dir.join(&name), rgba)?;
+                            println!("{name}");
+                        }
+                    }
                 }
             }
         }

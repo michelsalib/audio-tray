@@ -172,6 +172,8 @@ pub(super) enum Toggle {
     BatteryFlyout,
     BatteryTooltip,
     BatteryToast,
+    /// Audio Tray's own battery icon paints a good level in the accent.
+    BatteryAccent,
     Browser,
     /// Follow site `i` of [`crate::integrations::browser::SITES`] when not every site is.
     Site(usize),
@@ -258,6 +260,7 @@ switches! {
     BatteryFlyout => batteries.flyout,
     BatteryTooltip => batteries.tooltip,
     BatteryToast => batteries.toast,
+    BatteryAccent => batteries.icon_accent,
 }
 
 /// The calendar connector's buttons.

@@ -414,6 +414,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = unsafe { PostMessageW(Some(hwnd), WM_DISPLAY_CHANGED, WPARAM(0), LPARAM(0)) };
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
+        // The theme or the accent changed: Audio Tray's own battery icon is drawn in both.
+        if msg == WM_SETTINGCHANGE && lparam.0 != 0 && unsafe { windows::core::PCWSTR(lparam.0 as *const u16).to_string() }.is_ok_and(|area| area == "ImmersiveColorSet") {
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_BATTERY_SYNC, WPARAM(0), LPARAM(0)) };
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
     }
     if !is_ours(msg, wparam.0) {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };

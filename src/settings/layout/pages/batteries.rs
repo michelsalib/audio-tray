@@ -87,6 +87,7 @@ pub(in crate::settings::layout) fn batteries(col: &mut Column, model: &Model) {
     use crate::config::BatteryIconStyle as S;
     let per_device = [
         (S::Bars, tr("Bars", "Barres"), tr("A bar per device", "Une barre par appareil")),
+        (S::Columns, tr("Columns", "Colonnes"), tr("Bars standing up", "Barres verticales")),
         (S::Rings, tr("Rings", "Anneaux"), tr("A ring per device", "Un anneau par appareil")),
         (S::Bubbles, tr("Bubbles", "Bulles"), tr("A bubble per device", "Une bulle par appareil")),
     ];
@@ -98,6 +99,13 @@ pub(in crate::settings::layout) fn batteries(col: &mut Column, model: &Model) {
         let tiles = choice_tiles(row, &S::ALL, b.icon_style, Picture::BatteryIcon, Choice::BatteryIconStyle);
         col.tiles(None, &tiles, moot, STYLE_TILE_H);
     }
+    col.toggle(
+        Some('\u{E790}'),
+        tr("Accent colour", "Couleur d’accentuation"),
+        plain(tr("A good level in your Windows accent instead of green", "Un bon niveau dans la couleur d’accentuation de Windows plutôt qu’en vert")),
+        moot,
+        Toggle::BatteryAccent,
+    );
 }
 
 /// A battery icon style's picture tile.

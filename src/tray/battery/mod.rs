@@ -35,8 +35,8 @@ struct OwnLook {
     style: render::Style,
     /// Each shown device's level and tone, lowest first.
     levels: Vec<(u8, Tone)>,
-    /// The taskbar is light.
-    light: bool,
+    /// The taskbar's theme, and the accent a good level takes (or none).
+    palette: render::Palette,
 }
 
 /// Audio Tray's own icon, and what it shows.
@@ -103,7 +103,8 @@ impl BatteryIcons {
     }
 
     /// Audio Tray's own icon (a PC without a battery): shown while a device reports one, each device
-    /// (the lowest three) a bar or a ring in its level's colour, every level in its tooltip.
+    /// (the lowest three) a bar, a column, a ring or a bubble in its level's colour, every level in
+    /// its tooltip.
     fn sync_own(&mut self, config: &Config, devices: &[Battery]) {
         if !config.uses_own_battery_icon() || devices.is_empty() {
             if self.own.take().is_some() {
@@ -118,7 +119,7 @@ impl BatteryIcons {
         let look = OwnLook {
             style: config.batteries.icon_style,
             levels: levels.iter().take(render::MAX).map(|l| (*l, Tone::of(*l, low_at))).collect(),
-            light: super::icon::taskbar_is_light(),
+            palette: render::Palette::now(super::icon::taskbar_is_light(), config.batteries.icon_accent),
         };
         let tip = tip(None, devices, low_at, crate::calendar::words());
         match &mut self.own {
@@ -156,7 +157,7 @@ impl BatteryIcons {
 /// Audio Tray's own icon's picture, at the tray's exact icon size.
 fn image(look: &OwnLook) -> anyhow::Result<Icon> {
     let size = crate::win::small_icon_size();
-    Ok(Icon::from_rgba(render::render(look.style, &look.levels, size, look.light), size, size)?)
+    Ok(Icon::from_rgba(render::render(look.style, &look.levels, size, look.palette), size, size)?)
 }
 
 /// A device's line: its name and level, "low" said in words where it is (not by colour alone).
@@ -215,21 +216,22 @@ pub(super) fn menu() {
 }
 
 /// Audio Tray's own icon in `style`, `px` square, for three sample devices (one low, one fair and
-/// one good at `low_at`), in the taskbar's theme: Settings' pictures of the styles. With whether
-/// the taskbar is light, for what they are drawn on.
-pub(crate) fn preview(style: render::Style, low_at: u8, px: u32) -> (Vec<u8>, bool) {
+/// one good at `low_at`), in the taskbar's theme, a good level in the accent with `accent`:
+/// Settings' pictures of the styles. With whether the taskbar is light, for what they are drawn on.
+pub(crate) fn preview(style: render::Style, low_at: u8, accent: bool, px: u32) -> (Vec<u8>, bool) {
     let light = super::icon::taskbar_is_light();
     let levels = [low_at.saturating_sub(5).max(3), low_at.saturating_mul(3) / 2, 80];
     let toned: Vec<_> = levels.iter().map(|l| (*l, Tone::of(*l, low_at))).collect();
-    (render::render(style, &toned, px, light), light)
+    (render::render(style, &toned, px, render::Palette::now(light, accent)), light)
 }
 
-/// Dev: Audio Tray's own icon in `style` for `levels` (of `low_at`), as raw RGBA, for previews.
+/// Dev: Audio Tray's own icon in `style` for `levels` (of `low_at`) on a light or dark taskbar, a good
+/// level in the accent with `accent`, as raw RGBA, for previews.
 #[cfg(feature = "dev")]
-pub(crate) fn icon_pixels(style: render::Style, levels: &[u8], low_at: u8) -> (Vec<u8>, u32) {
+pub(crate) fn icon_pixels(style: render::Style, levels: &[u8], low_at: u8, light: bool, accent: bool) -> (Vec<u8>, u32) {
     let size = crate::win::small_icon_size();
     let toned: Vec<_> = levels.iter().map(|l| (*l, Tone::of(*l, low_at))).collect();
-    (render::render(style, &toned, size, false), size)
+    (render::render(style, &toned, size, render::Palette::now(light, accent)), size)
 }
 
 #[cfg(test)]

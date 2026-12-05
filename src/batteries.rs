@@ -179,7 +179,7 @@ impl Gathered {
             name: root.name.or(self.name).unwrap_or_else(|| "Device".to_string()),
             kind: root.category.as_deref().map_or(BatteryKind::Other, BatteryKind::from_category),
             level: self.level?.min(100),
-            buds: None,
+            buds: None, icon: None,
         })
     }
 }

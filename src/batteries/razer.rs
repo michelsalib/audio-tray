@@ -50,7 +50,7 @@ pub(super) fn read() -> Option<Vec<Battery>> {
         found = true;
         let Some(level) = (unsafe { ask(&collection.path) }) else { continue };
         let id = unsafe { container(&collection.path) }.unwrap_or_else(|| format!("RAZER\\{}", collection.interface()));
-        list.push(Battery { id, name: name.to_string(), kind: BatteryKind::Headset, level, buds: None });
+        list.push(Battery { id, name: name.to_string(), kind: BatteryKind::Headset, level, buds: None, icon: None });
     }
     found.then_some(list)
 }

@@ -247,7 +247,7 @@ mod tests {
     use crate::hub::BatteryKind;
 
     fn device(name: &str, level: u8) -> Battery {
-        Battery { id: name.into(), name: name.into(), kind: BatteryKind::Mouse, level, buds: None }
+        Battery { id: name.into(), name: name.into(), kind: BatteryKind::Mouse, level, buds: None, icon: None }
     }
 
     fn english() -> &'static Words {

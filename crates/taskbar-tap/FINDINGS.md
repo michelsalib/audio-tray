@@ -653,7 +653,16 @@ Two things this needs:
 
 ## The hover treatment, and the alignment that broke it
 
-Agreed shape: the hovered half **fills its half of the pill** — flush on all four
+**Superseded (2026-12-05): a glyph lift, no plate.** Six treatments were mocked up side by
+side (flush half, inset chip, glyph lift, indicator bar, soft glow, whole pill brightening),
+and the user picked the lift. On the pill, resting glyphs sit at 0.72 opacity, and the
+hovered one cross-fades to a full-strength copy at 18 px (from 16) over 120 ms
+(`OpacityTransition`). Without a pill, resting glyphs stay at 1.0. The icons are
+built twice per segment (`{segment}Icons` and `{segment}LiftIcons`) because opacity is the
+only property the handlers set. A `ScaleTransform` would need the WinRT interface declared.
+The plate history below is kept so nobody proposes those plates again.
+
+Previously agreed shape: the hovered half **fills its half of the pill** — flush on all four
 sides, sharing the pill's radius on its outer corners, square where it meets the
 other half. Getting there ruled out three things worth not re-proposing:
 

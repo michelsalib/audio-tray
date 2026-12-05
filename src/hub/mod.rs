@@ -141,6 +141,8 @@ pub struct Choice {
     pub id: DeviceId,
     pub name: String,
     pub icon: crate::icons::IconId,
+    /// Its device container: the physical device, which a battery is matched to.
+    pub container: Option<String>,
 }
 
 /// The default endpoints and the active devices of each flow, in Windows' order: the pill lists
@@ -324,6 +326,9 @@ pub struct Battery {
     pub level: u8,
     /// Earbuds that say each bud's level and their case's (Sony's), else `None`.
     pub buds: Option<Buds>,
+    /// The icon chosen for the device's audio endpoint (its output's, else its input's), when it
+    /// has one: the hub fills it ([`State::apply`]), so every surface draws the device the same.
+    pub icon: Option<crate::icons::IconId>,
 }
 
 /// A pair of earbuds' levels, each bud's and their case's.
@@ -506,7 +511,11 @@ impl State {
                         self.outbox.push(Notice::AudioMoved { to: new.name.clone(), from: old.name.clone() });
                     }
                 }
-                replace(&mut self.endpoints, endpoints)
+                let changed = replace(&mut self.endpoints, endpoints);
+                // A device's icon is the batteries' too.
+                let mut batteries = self.batteries.clone();
+                self.tag_icons(&mut batteries);
+                replace(&mut self.batteries, batteries) || changed
             }
             Event::AppSessions(sessions) => replace(&mut self.sessions, sessions),
             Event::Call { app, call } => {
@@ -567,10 +576,20 @@ impl State {
                 self.outbox.push(notice);
                 true
             }
-            Event::Batteries(batteries) => {
+            Event::Batteries(mut batteries) => {
+                self.tag_icons(&mut batteries);
                 let warned = self.warn_low(&batteries);
                 replace(&mut self.batteries, batteries) || warned
             }
+        }
+    }
+
+    /// Give each battery its device's audio icon: the output endpoint of the same container, else
+    /// the input one.
+    fn tag_icons(&self, batteries: &mut [Battery]) {
+        let e = &self.endpoints;
+        for b in batteries {
+            b.icon = e.outputs.iter().chain(&e.inputs).find(|c| c.container.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&b.id))).map(|c| c.icon);
         }
     }
 
@@ -745,7 +764,7 @@ mod tests {
         Event::Endpoints(Endpoints {
             output: Some(endpoint(output)),
             input: None,
-            outputs: active.iter().map(|id| Choice { id: DeviceId(id.to_string()), name: id.to_string(), icon: crate::icons::IconId::Speakers }).collect(),
+            outputs: active.iter().map(|id| Choice { id: DeviceId(id.to_string()), name: id.to_string(), icon: crate::icons::IconId::Speakers, container: None }).collect(),
             inputs: Vec::new(),
         })
     }
@@ -911,7 +930,7 @@ mod tests {
     }
 
     fn battery(id: &str, level: u8) -> Battery {
-        Battery { id: id.into(), name: id.into(), kind: BatteryKind::Mouse, level, buds: None }
+        Battery { id: id.into(), name: id.into(), kind: BatteryKind::Mouse, level, buds: None, icon: None }
     }
 
     fn lows(state: &State) -> Vec<u8> {
@@ -939,6 +958,23 @@ mod tests {
         state.apply(Event::Batteries(vec![battery("mouse", 20 + RECHARGED + 1)]));
         state.apply(Event::Batteries(vec![battery("mouse", 15)]));
         assert_eq!(lows(&state), [15]);
+    }
+
+    /// A battery takes the icon chosen for its device's sound endpoint, matched by container,
+    /// whichever arrives first; a device with no endpoint keeps none.
+    #[test]
+    fn a_battery_takes_its_sound_devices_icon() {
+        use crate::icons::IconId;
+        let mut state = State::default();
+        state.apply(Event::Batteries(vec![battery("{BUDS}", 40), battery("{MOUSE}", 60)]));
+        assert!(state.batteries.iter().all(|b| b.icon.is_none()));
+        let choice = |container: &str, icon| Choice { id: DeviceId(container.into()), name: container.into(), icon, container: Some(container.to_ascii_lowercase()) };
+        assert!(state.apply(Event::Endpoints(Endpoints { outputs: vec![choice("{BUDS}", IconId::RoundEarbuds)], inputs: vec![choice("{BUDS}", IconId::HeadsetMic)], ..Default::default() })));
+        let icons: Vec<_> = state.batteries.iter().map(|b| b.icon).collect();
+        assert_eq!(icons, [Some(IconId::RoundEarbuds), None], "the output's, the container's case aside");
+        // New levels keep it.
+        state.apply(Event::Batteries(vec![battery("{BUDS}", 39)]));
+        assert_eq!(state.batteries[0].icon, Some(IconId::RoundEarbuds));
     }
 
     #[test]

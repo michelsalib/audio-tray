@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn the_tooltip_keeps_its_marker_and_lists_the_lowest_battery_first_while_it_fits() {
-        let device = |name: &str, level: u8| crate::hub::Battery { id: name.into(), name: name.into(), kind: crate::hub::BatteryKind::Other, level, buds: None };
+        let device = |name: &str, level: u8| crate::hub::Battery { id: name.into(), name: name.into(), kind: crate::hub::BatteryKind::Other, level, buds: None, icon: None };
         let text = tooltip_text("Speakers", &[device("Keyboard", 96), device("Mouse", 12)], 20, crate::calendar::english());
         assert_eq!(text, "Speakers — Audio Tray\nMouse: 12% (low)\nKeyboard: 96%");
         let many: Vec<_> = (0..20).map(|i| device(&format!("A device with a long name {i}"), i)).collect();

@@ -182,16 +182,24 @@ pub fn part_hover(icon: u64, bell: bool, over: bool) {
 }
 
 /// The pointer entering or leaving the clock's button as a whole (both parts and the strips
-/// around and between them). Entered on a strip, not on a part (from Show desktop, from above):
-/// the bell lights, the nearest part there is on the strip at its right.
-pub fn section_hover(section: u64, over: bool) {
+/// around and between them), `x` DIPs across it. Entered on a strip, not on a part, the nearest
+/// part lights: the clock left of where the bell's plate starts (coming from the battery, or a
+/// layout moved under a resting pointer), the bell from there (from Show desktop). Unknown `x`:
+/// the bell, as before.
+pub fn section_hover(section: u64, over: bool, x: Option<f64>) {
     SECTION_OVER.store(over, Ordering::SeqCst);
     let mut part = crate::lock(&PART);
     if over {
         if part.is_none() {
-            if let Some(bell) = super::bell_of(section) {
-                *part = Some((bell, true));
-                crate::ipc::send_bell_hover(true);
+            let bell_grid = crate::lock(&SPLIT).iter().find(|s| s.section == section).map(|s| s.bell_grid);
+            let bell_from = bell_grid.and_then(|g| crate::diagnostics().and_then(|d| unsafe { crate::part::offset_in(&d, g, section) }));
+            let on_clock = matches!((x, bell_from), (Some(x), Some(from)) if x < from);
+            let nearest = if on_clock { super::clock_of(section).map(|c| (c, false)) } else { super::bell_of(section).map(|b| (b, true)) };
+            if let Some((icon, bell)) = nearest {
+                *part = Some((icon, bell));
+                if bell {
+                    crate::ipc::send_bell_hover(true);
+                }
             }
         }
     } else if let Some((_, bell)) = part.take() {

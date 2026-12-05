@@ -200,7 +200,7 @@ impl Port {
         };
         let (feature, index) = known.battery?;
         match self.level(device, feature, index) {
-            Some(level) => Some((Battery { id, name: known.name, kind: known.kind, level, buds: None }, known.identity)),
+            Some(level) => Some((Battery { id, name: known.name, kind: known.kind, level, buds: None, icon: None }, known.identity)),
             None => {
                 // Another device paired in its place, maybe: learn it again next time.
                 cache.0.remove(&id);

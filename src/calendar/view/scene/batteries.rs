@@ -79,18 +79,25 @@ pub(super) fn batteries(ink: &mut Layout, card: R, input: &Input) {
     for device in &input.devices {
         let row = R::new(x, y, w, DEVICE_H);
         let low = device.tone == Tone::Low;
-        ink.glyph(R::new(row.x + 8.0, row.y + (row.h - GLYPH_W) / 2.0, GLYPH_W, GLYPH_W), device.glyph, Font::Icon, Ink::Text);
+        let glyph = R::new(row.x + 8.0, row.y + (row.h - GLYPH_W) / 2.0, GLYPH_W, GLYPH_W);
+        match device.icon {
+            // The icon picked for its sound device, as the audio panel draws it (20 in a 24 box).
+            Some(icon) => ink.draw(R::new(glyph.x + 2.0, glyph.y + 2.0, GLYPH_W - 4.0, GLYPH_W - 4.0), Draw::Icon { icon, ink: Ink::Text }),
+            None => ink.glyph(glyph, device.glyph, Font::Icon, Ink::Text),
+        }
         let number_w = if low { NUMBER_LOW_W } else { NUMBER_W };
-        let number = R::new(row.right() - 8.0 - number_w, row.y, number_w, row.h);
-        let track = R::new(number.x - 6.0 - BAR_W, row.y + (row.h - BAR_H) / 2.0, BAR_W, BAR_H);
+        // Earbuds: the name's line holds the bar and the number (the lower bud's), and each part's
+        // level runs under it the row's whole width ("… Case 95% (charging)" is long).
+        let line = match device.parts {
+            Some(_) => R::new(row.x, row.y + 3.0, row.w, 20.0),
+            None => row,
+        };
+        let number = R::new(row.right() - 8.0 - number_w, line.y, number_w, line.h);
+        let track = R::new(number.x - 6.0 - BAR_W, line.y + (line.h - BAR_H) / 2.0, BAR_W, BAR_H);
         let name_w = track.x - 12.0 - (row.x + NAME_X);
-        match &device.parts {
-            // Earbuds: each part's level under the name, the row's bar and number the lower bud's.
-            Some(parts) => {
-                ink.text(R::new(row.x + NAME_X, row.y + 3.0, name_w, 20.0), device.name.clone(), Font::Body, Ink::Text, Align::Left);
-                ink.text(R::new(row.x + NAME_X, row.y + 23.0, name_w, 18.0), parts.clone(), Font::Caption, Ink::Text2, Align::Left);
-            }
-            None => ink.text(R::new(row.x + NAME_X, row.y, name_w, row.h), device.name.clone(), Font::Body, Ink::Text, Align::Left),
+        ink.text(R::new(row.x + NAME_X, line.y, name_w, line.h), device.name.clone(), Font::Body, Ink::Text, Align::Left);
+        if let Some(parts) = &device.parts {
+            ink.text(R::new(row.x + NAME_X, row.y + 23.0, row.right() - 8.0 - (row.x + NAME_X), 18.0), parts.clone(), Font::Caption, Ink::Text2, Align::Left);
         }
         ink.draw(track, Draw::Rect { fill: Fill::Mark, radius: BAR_H / 2.0 });
         let fill = Fill::Rgb(device.tone.rgb(input.light));

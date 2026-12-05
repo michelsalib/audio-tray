@@ -47,11 +47,19 @@ fn guard(what: &str, work: impl FnOnce()) -> HRESULT {
     S_OK
 }
 
-/// Sets the hover plate's opacity on enter/exit (one instance per event, each with its opacity).
+/// A segment's two icon copies: at rest size, and lifted (larger, shown on hover).
+#[derive(Clone, Copy)]
+pub struct Lift {
+    pub rest: InstanceHandle,
+    pub lift: InstanceHandle,
+}
+
+/// Cross-fades a segment's icons on enter/exit (one instance per event, each with its opacities).
 #[implement(IPointerEventHandler)]
 struct Hover {
-    plate: InstanceHandle,
-    opacity: f64,
+    icons: Lift,
+    rest: f64,
+    lift: f64,
 }
 
 impl IPointerEventHandler_Impl for Hover_Impl {
@@ -61,7 +69,8 @@ impl IPointerEventHandler_Impl for Hover_Impl {
                 return;
             };
             // Not deduped: idempotent.
-            crate::xaml::set_opacity(&diagnostics, self.plate, self.opacity);
+            crate::xaml::set_opacity(&diagnostics, self.icons.rest, self.rest);
+            crate::xaml::set_opacity(&diagnostics, self.icons.lift, self.lift);
         })
     }
 }
@@ -180,6 +189,22 @@ fn log_wheel(segment: Segment, delta: i32) {
     }
 }
 
+/// Where the pointer is across `sender` (the element the handler is on), in DIPs from its left.
+///
+/// # Safety
+/// `sender` and `args` are borrowed from XAML: never release them.
+unsafe fn pointer_x(sender: *mut c_void, args: *mut c_void) -> Option<f64> {
+    let event = IInspectable::from_raw_borrowed(&args)?.cast::<IPointerRoutedEventArgs>().ok()?;
+    let element = IInspectable::from_raw_borrowed(&sender)?.cast::<IUIElement>().ok()?;
+    let mut raw_point: *mut c_void = core::ptr::null_mut();
+    if event.GetCurrentPoint(element.as_raw(), &mut raw_point) != S_OK || raw_point.is_null() {
+        return None;
+    }
+    let point = IPointerPoint::from_raw(raw_point);
+    let mut at = crate::winrt::Point::default();
+    (point.get_Position(&mut at) == S_OK).then_some(at.x as f64)
+}
+
 unsafe fn ui_element(
     diagnostics: &IXamlDiagnostics,
     handle: InstanceHandle,
@@ -198,7 +223,7 @@ pub unsafe fn attach(
     diagnostics: &IXamlDiagnostics,
     segment: Segment,
     element: InstanceHandle,
-    plate: InstanceHandle,
+    icons: Lift,
 ) -> bool {
     let Some(target) = ui_element(diagnostics, element) else {
         logf!("segment 0x{element:x} is not a UIElement — not wiring it up");
@@ -206,16 +231,12 @@ pub unsafe fn attach(
     };
 
     let mut token = 0i64;
-    // The lit opacity depends on the accent, as in the markup.
+    // The resting opacity depends on the accent, as in the markup.
     let accent = crate::strip_state().and_then(|state| state.accent);
-    let enter: IPointerEventHandler = Hover {
-        plate,
-        opacity: decorate::hover_opacity(accent),
-    }
-    .into();
+    let enter: IPointerEventHandler = Hover { icons, rest: 0.0, lift: 1.0 }.into();
     let entered = target.add_PointerEntered(enter.as_raw(), &mut token);
 
-    let exit: IPointerEventHandler = Hover { plate, opacity: 0.0 }.into();
+    let exit: IPointerEventHandler = Hover { icons, rest: decorate::rest_opacity(accent), lift: 0.0 }.into();
     let exited = target.add_PointerExited(exit.as_raw(), &mut token);
 
     let tapped: ITappedEventHandler = Tap(segment).into();
@@ -232,8 +253,10 @@ pub unsafe fn attach(
         entered == S_OK && exited == S_OK && tap == S_OK && right_tap == S_OK && wheeled == S_OK;
     if ok {
         logf!(
-            "{} segment wired: element 0x{element:x}, hover plate 0x{plate:x}",
-            segment.label()
+            "{} segment wired: element 0x{element:x}, icons 0x{:x} / lifted 0x{:x}",
+            segment.label(),
+            icons.rest,
+            icons.lift
         );
     } else {
         logf!(
@@ -401,7 +424,7 @@ struct ClockHover {
 }
 
 impl IPointerEventHandler_Impl for ClockHover_Impl {
-    unsafe fn Invoke(&self, _sender: *mut c_void, _args: *mut c_void) -> HRESULT {
+    unsafe fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT {
         guard("clock-hover", || {
             // Leaving is always told, so the app never keeps a stale "over the clock".
             if self.over && !crate::clock::enabled() {
@@ -409,8 +432,10 @@ impl IPointerEventHandler_Impl for ClockHover_Impl {
             }
             crate::ipc::send_clock_hover(self.over);
             // Its strips (beside and between the parts) light the nearest part, as the shell's one
-            // plate lit over the whole button; the bell's is told to the app from there.
-            crate::clock::section_hover(self.section, self.over);
+            // plate lit over the whole button; the bell's is told to the app from there. Where the
+            // pointer came in says which is nearest.
+            let x = if self.over { pointer_x(sender, args) } else { None };
+            crate::clock::section_hover(self.section, self.over, x);
             crate::clock::watch_closely();
         })
     }
@@ -445,22 +470,71 @@ pub unsafe fn attach_battery(diagnostics: &IXamlDiagnostics, element: InstanceHa
         return false;
     };
     let mut token = 0i64;
-    let entered: IPointerEventHandler = BatteryHover { over: true }.into();
+    let entered: IPointerEventHandler = BatteryHover { icon: element, over: true }.into();
     let enter = target.add_PointerEntered(entered.as_raw(), &mut token);
-    let exited: IPointerEventHandler = BatteryHover { over: false }.into();
+    let exited: IPointerEventHandler = BatteryHover { icon: element, over: false }.into();
     let exit = target.add_PointerExited(exited.as_raw(), &mut token);
     enter == S_OK && exit == S_OK
 }
 
-/// The pointer entering or leaving the battery icon.
+/// Wire the Quick Settings button around a battery split from it: the pointer in it, where across.
+/// The battery is lit from there, not from its icon alone: the button's strips beside the icon
+/// (a layout moved under a resting pointer finds them) would otherwise light the shell's plate.
+/// Never detached.
+///
+/// # Safety
+/// XAML UI thread only.
+pub unsafe fn attach_battery_section(diagnostics: &IXamlDiagnostics, section: InstanceHandle) -> bool {
+    let Some(target) = ui_element(diagnostics, section) else {
+        return false;
+    };
+    let mut token = 0i64;
+    let entered: IPointerEventHandler = BatterySection { section, how: Pointer::Entered }.into();
+    let enter = target.add_PointerEntered(entered.as_raw(), &mut token);
+    let moved: IPointerEventHandler = BatterySection { section, how: Pointer::Moved }.into();
+    let moving = target.add_PointerMoved(moved.as_raw(), &mut token);
+    let exited: IPointerEventHandler = BatterySection { section, how: Pointer::Exited }.into();
+    let exit = target.add_PointerExited(exited.as_raw(), &mut token);
+    enter == S_OK && moving == S_OK && exit == S_OK
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pointer {
+    Entered,
+    Moved,
+    Exited,
+}
+
+/// The pointer in the Quick Settings button of a split battery.
+#[implement(IPointerEventHandler)]
+struct BatterySection {
+    section: InstanceHandle,
+    how: Pointer,
+}
+
+impl IPointerEventHandler_Impl for BatterySection_Impl {
+    unsafe fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT {
+        guard("battery-section", || {
+            let x = if self.how == Pointer::Exited { None } else { pointer_x(sender, args) };
+            crate::battery::section_pointer(self.section, x, self.how == Pointer::Entered);
+        })
+    }
+}
+
+/// The pointer entering or leaving the battery icon: what lights it while its button is whole
+/// (once split, [`BatterySection`] does).
 #[implement(IPointerEventHandler)]
 struct BatteryHover {
+    icon: InstanceHandle,
     over: bool,
 }
 
 impl IPointerEventHandler_Impl for BatteryHover_Impl {
     unsafe fn Invoke(&self, _sender: *mut c_void, _args: *mut c_void) -> HRESULT {
         guard("battery-hover", || {
+            if crate::battery::is_split(self.icon) {
+                return;
+            }
             // Leaving is always told and always unlit, so nothing stays stale.
             if self.over && !crate::battery::enabled() {
                 return;

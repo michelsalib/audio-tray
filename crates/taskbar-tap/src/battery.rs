@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::log::logf;
-use crate::part::{SavedGrid, Unsplittable, ICON, ICON_GRID, INNER_GRID, PLATE, PLATE_GAP, QUICK_SETTINGS};
+use crate::part::{offset_in, SavedGrid, Unsplittable, ICON, ICON_GRID, INNER_GRID, PLATE, PLATE_GAP, QUICK_SETTINGS};
 use crate::tree::{descendants, named};
 use crate::winrt::Thickness;
 use crate::{tree, xaml, xamlom};
@@ -42,6 +42,11 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static UNSPLIT_PENDING: AtomicBool = AtomicBool::new(false);
 /// Icon views that already have the handlers.
 static WIRED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Quick Settings buttons that already have theirs ([`section_pointer`]).
+static WIRED_SECTIONS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Where the battery's plate starts across its split button, in DIPs (`f64` bits), measured as the
+/// pointer comes in: at or right of it, the pointer is on the battery.
+static BATTERY_FROM: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Sections where no battery was found (each reported once): a desktop PC has none.
 static MISSING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// The section's tree was logged (once per shell).
@@ -203,29 +208,6 @@ fn not_laid_out(section: u64) {
     }
 }
 
-/// Where `handle` sits inside `ancestor`, in DIPs from its left, summing each level's arranged
-/// offset; `None` if a level cannot be read or `ancestor` is not above it.
-///
-/// # Safety
-/// XAML UI thread only.
-unsafe fn offset_in(diagnostics: &xamlom::IXamlDiagnostics, handle: u64, ancestor: u64) -> Option<f64> {
-    use crate::winrt::{IUIElement10, Vector3};
-    let mut x = 0.0f64;
-    let mut at = handle;
-    for _ in 0..24 {
-        if at == ancestor {
-            return Some(x);
-        }
-        let element = xaml::element::<IUIElement10>(diagnostics, at)?;
-        let mut offset = Vector3::default();
-        if element.get_ActualOffset(&mut offset).is_err() {
-            return None;
-        }
-        x += offset.x as f64;
-        at = tree::parent_of(at)?;
-    }
-    None
-}
 
 /// Split `section`'s button (once per battery icon).
 ///
@@ -282,6 +264,13 @@ unsafe fn split(diagnostics: &xamlom::IXamlDiagnostics, section: u64, icon: u64)
     crate::part::dress_like_plate(diagnostics, plate, &[grid]);
     crate::part::watch_plate(diagnostics, plate, "battery: the plate callback", relight_from_plate);
     crate::lock(&SPLIT).push(Split { section, plate, icon, grid: saved, plate_margin: margin, plate_pad, edge });
+    // Lit from where the pointer is across the button, so its strips go to the nearest plate.
+    crate::lock(&WIRED_SECTIONS).retain(|h| tree::type_of(*h).is_some());
+    if !crate::lock(&WIRED_SECTIONS).contains(&section) {
+        crate::lock(&WIRED_SECTIONS).push(section);
+        let wired = crate::interact::attach_battery_section(diagnostics, section);
+        logf!("battery: the Quick Settings button 0x{section:x} {}", if wired { "follows the pointer" } else { "could not follow the pointer" });
+    }
     TRIES.store(0, Ordering::SeqCst);
     light(diagnostics);
 }
@@ -343,6 +332,29 @@ unsafe fn light(diagnostics: &xamlom::IXamlDiagnostics) {
         crate::part::wear(diagnostics, split.grid.grid, look.as_ref());
         // The shell's plate lights over the whole button: on the battery, only the battery's shows.
         xaml::set_opacity(diagnostics, split.plate, if over { 0.0 } else { 1.0 });
+    }
+}
+
+/// Whether `icon`'s button is split: then the button's pointer handlers light it, not the icon's.
+pub fn is_split(icon: u64) -> bool {
+    crate::lock(&SPLIT).iter().any(|s| s.icon == icon)
+}
+
+/// The pointer in a split Quick Settings button, `x` DIPs across it (`None`: it left). On the
+/// battery from its plate's left edge rightwards: the strip at the button's right end too, which
+/// lit the shell's plate (over the other icons) when only the icon was watched. `entered`: the
+/// battery's place is measured again (it moves when an icon left of it comes or goes).
+pub fn section_pointer(section: u64, x: Option<f64>, entered: bool) {
+    let Some(icon) = crate::lock(&SPLIT).iter().find(|s| s.section == section).map(|s| s.icon) else { return };
+    if entered || BATTERY_FROM.load(Ordering::SeqCst) == u64::MAX {
+        let from = crate::diagnostics().and_then(|d| unsafe { offset_in(&d, icon, section) }).map(|x| x + PLATE_GAP / 2.0);
+        BATTERY_FROM.store(from.map_or(u64::MAX, f64::to_bits), Ordering::SeqCst);
+    }
+    let from = BATTERY_FROM.load(Ordering::SeqCst);
+    let over = from != u64::MAX && x.is_some_and(|x| x >= f64::from_bits(from)) && enabled();
+    if over != OVER.load(Ordering::SeqCst) {
+        crate::ipc::send_battery_hover(over);
+        hover(over);
     }
 }
 

@@ -231,6 +231,8 @@ pub fn show(
                         // Let go: a stretched capsule snaps back.
                         fly.model.groups[group].motion.pull(0.0);
                         fly.animate();
+                        // What changed while dragging (the level set can have unmuted it).
+                        fly.refresh_volumes();
                         if fly.model.groups[group].flow == Flow::Output {
                             beep_volume();
                         }
@@ -590,13 +592,13 @@ impl Flyout<'_> {
         }
     }
 
-    /// Re-read each default endpoint's volume/mute from its watch. Skipped mid-drag.
+    /// Re-read each default endpoint's volume/mute from its watch. Mid-drag, only the mute: the
+    /// drag owns the level, but setting it can unmute (Windows does, from a muted endpoint), and a
+    /// mute missed then stayed drawn until the panel reopened. The drag's end reads both again.
     fn refresh_volumes(&mut self) {
         // Clear the coalescing flag before reading, so a change during the read posts again.
         self.vol_dirty.store(false, Ordering::SeqCst);
-        if self.hit.drag.is_some() {
-            return;
-        }
+        let dragging = self.hit.drag.is_some();
         let backend = self.backend;
         let mut vol_changed = false;
         let mut mute_changed = false;
@@ -609,7 +611,7 @@ impl Flyout<'_> {
             };
             if let Some((v, m)) = reading {
                 let g = &mut self.model.groups[group];
-                if (v - g.level).abs() > 0.001 {
+                if !dragging && (v - g.level).abs() > 0.001 {
                     g.level = v;
                     vol_changed = true;
                 }

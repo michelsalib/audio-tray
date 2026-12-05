@@ -991,13 +991,17 @@ unsafe fn attach_segment(
         }
         wired.push(element);
     }
-    // The plate is named after the segment plus "Hover" (a contract with the markup).
-    let plate_name = format!("{name}Hover");
-    let Some(plate) = tree::newest(tree::find_by_name(&plate_name)) else {
-        logf!("no hover plate {plate_name:?} recorded yet for 0x{element:x}");
+    // The resting and lifted icon copies, by their markup names (a contract with `decorate`).
+    let rest_name = format!("{name}{}", decorate::PART_ICONS);
+    let lift_name = format!("{}{}", decorate::lifted(name), decorate::PART_ICONS);
+    let (Some(rest), Some(lift)) = (
+        tree::newest(tree::find_by_name(&rest_name)),
+        tree::newest(tree::find_by_name(&lift_name)),
+    ) else {
+        logf!("no {rest_name:?} / {lift_name:?} recorded yet for 0x{element:x}");
         return;
     };
-    interact::attach(diagnostics, segment, element, plate);
+    interact::attach(diagnostics, segment, element, interact::Lift { rest, lift });
 }
 
 /// Find the tray icon we were asked to decorate and replace its content. Icons come from the

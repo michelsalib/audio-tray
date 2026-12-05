@@ -23,7 +23,7 @@ fn read_flow(backend: &WasapiBackend, config: &Config, flow: Flow) -> (Option<En
     let devices = backend.enumerate_flow(flow).unwrap_or_default();
     let choices = devices
         .iter()
-        .map(|d| Choice { id: d.id.clone(), name: d.friendly_name.clone(), icon: config.icon_of(d) })
+        .map(|d| Choice { id: d.id.clone(), name: d.friendly_name.clone(), icon: config.icon_of(d), container: d.container_id.clone() })
         .collect();
     let default = backend.default_of(flow).ok().flatten().and_then(|id| {
         let device = devices.iter().find(|d| d.id == id)?;

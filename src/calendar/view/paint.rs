@@ -540,6 +540,14 @@ impl Pen<'_> {
         self.place(made, r);
     }
 
+    /// A device icon filling `r` (square) in `c`, rendered as the audio panel renders it.
+    pub fn icon(&self, icon: crate::icons::IconId, r: R, c: Color) {
+        let px = (r.w * self.scale).round().max(1.0) as u32;
+        let rgb = [(c.0 * 255.0) as u8, (c.1 * 255.0) as u8, (c.2 * 255.0) as u8];
+        let made = self.cached(&format!("icon:{icon:?}:{rgb:?}"), px, || icon.render(px, rgb).ok());
+        self.place(made, r);
+    }
+
     /// A photo cut to a circle in `r` (square).
     pub fn avatar(&self, key: &str, bytes: &[u8], r: R) {
         let px = (r.w * self.scale).round().max(1.0) as u32;

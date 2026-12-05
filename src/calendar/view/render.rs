@@ -152,6 +152,7 @@ pub(super) fn draw(pen: &Pen, scene: &Scene, p: &Palette, area: Option<R>) {
             Draw::Text { text, font, ink: i, align } => pen.text(text, *font, *r, ink(*i), *align),
             Draw::Glyph { glyph, font, ink: i } => pen.glyph(*glyph, *font, *r, ink(*i)),
             Draw::Logo { key, bytes } => pen.image(key, bytes, *r),
+            Draw::Icon { icon, ink: i } => pen.icon(*icon, *r, ink(*i)),
             Draw::Avatar { key, bytes } => pen.avatar(key, bytes, *r),
             Draw::Picture { key, bytes } => pen.picture(key, bytes, *r),
             Draw::Wash { rgb, alpha, reach, radius } => pen.wash(*r, *radius, Color::rgb(*rgb).alpha(*alpha as f32 / 255.0), *reach),

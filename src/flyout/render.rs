@@ -350,7 +350,11 @@ impl Page<'_> {
         let scale = self.ctx.scale;
         let cy = le.top + le.height / 2;
         let x = self.ctx.d(ICON_X);
-        blit_glyph(cv, b.kind.glyph(), self.icon_px, text(), 1.0, |_, gh| (x, cy - gh as i32 / 2));
+        match b.icon.map(|icon| icon.render(self.icon_px, text())) {
+            // The icon picked for its sound device, as its device row draws it.
+            Some(Ok((rgba, gw, gh))) => cv.blit(x, cy - gh as i32 / 2, &rgba, gw, gh, 1.0),
+            _ => blit_glyph(cv, b.kind.glyph(), self.icon_px, text(), 1.0, |_, gh| (x, cy - gh as i32 / 2)),
+        }
         self.row_label(cv, cy, &b.name, BATTERY_W);
         draw_battery(cv, scale, self.ctx.width as f32 - RIGHT_PAD * scale, cy as f32, b.level, self.font);
     }

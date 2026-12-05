@@ -97,6 +97,8 @@ pub struct PcBattery {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceBattery {
     pub glyph: char,
+    /// The icon chosen for its audio endpoint: drawn in place of `glyph`.
+    pub icon: Option<crate::icons::IconId>,
     pub name: String,
     pub level: u8,
     pub tone: crate::batteries::Tone,
@@ -155,6 +157,8 @@ pub enum Draw {
     Text { text: String, font: Font, ink: Ink, align: Align },
     Glyph { glyph: char, font: Font, ink: Ink },
     Logo { key: String, bytes: Arc<Vec<u8>> },
+    /// A device icon (the earbuds' are drawn, not a glyph), filling `r` in `ink`.
+    Icon { icon: crate::icons::IconId, ink: Ink },
     /// A photo cut to a circle (a sender's).
     Avatar { key: String, bytes: Arc<Vec<u8>> },
     /// A picture whole, fitted and centred in the rectangle.
@@ -940,7 +944,7 @@ mod tests {
         Input {
             panel: Panel::Batteries,
             pc: pc.then(|| PcBattery { level: 43, tone: crate::batteries::Tone::Fair, charging: true, state: "Charging".into() }),
-            devices: (0..devices).map(|n| DeviceBattery { glyph: '\u{E962}', name: format!("Device {n}"), level: level(n), tone: crate::batteries::Tone::of(level(n), 20), parts: None }).collect(),
+            devices: (0..devices).map(|n| DeviceBattery { glyph: '\u{E962}', icon: None, name: format!("Device {n}"), level: level(n), tone: crate::batteries::Tone::of(level(n), 20), parts: None }).collect(),
             ..input()
         }
     }
@@ -977,7 +981,7 @@ mod tests {
         }
     }
 
-    /// Earbuds: their parts' line under the name, both inside the row, left of the level's bar.
+    /// Earbuds: their parts' line under the name and the level's bar, the row's whole width.
     #[test]
     fn earbuds_say_their_parts_under_the_name() {
         let mut input = batteries_input(false, 1);
@@ -987,7 +991,7 @@ mod tests {
         let (name, parts) = (find("Device 0"), find("L 24% · R 26% · Case 52%"));
         assert!(name.bottom() <= parts.y + 0.5 && parts.bottom() - name.y <= DEVICE_H, "{name:?} then {parts:?}");
         let bar = s.items.iter().filter(|(_, d)| matches!(d, Draw::Rect { fill: Fill::Mark, .. })).map(|(r, _)| *r).next_back().expect("track");
-        assert!(parts.right() < bar.x);
+        assert!(bar.bottom() <= parts.y && parts.right() > bar.right(), "{bar:?} over {parts:?}");
     }
 
     /// Many devices on a short screen: the card stops at the room it has.

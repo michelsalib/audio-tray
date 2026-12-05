@@ -45,6 +45,7 @@ pub(super) fn lines(view: &View) -> (Option<scene::PcBattery>, Vec<scene::Device
         .into_iter()
         .map(|b| scene::DeviceBattery {
             glyph: b.kind.glyph(),
+            icon: b.icon,
             name: b.name,
             level: b.level,
             tone: Tone::of(b.level, low_at),

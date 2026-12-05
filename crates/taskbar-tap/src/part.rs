@@ -531,6 +531,30 @@ pub(crate) fn describe(root: u64, what: &str) {
     }
 }
 
+/// Where `handle` sits inside `ancestor`, in DIPs from its left, summing each level's arranged
+/// offset; `None` if a level cannot be read or `ancestor` is not above it.
+///
+/// # Safety
+/// XAML UI thread only.
+pub(crate) unsafe fn offset_in(diagnostics: &xamlom::IXamlDiagnostics, handle: u64, ancestor: u64) -> Option<f64> {
+    use crate::winrt::{IUIElement10, Vector3};
+    let mut x = 0.0f64;
+    let mut at = handle;
+    for _ in 0..24 {
+        if at == ancestor {
+            return Some(x);
+        }
+        let element = xaml::element::<IUIElement10>(diagnostics, at)?;
+        let mut offset = Vector3::default();
+        if element.get_ActualOffset(&mut offset).is_err() {
+            return None;
+        }
+        x += offset.x as f64;
+        at = tree::parent_of(at)?;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{file_uri, xml_attr};

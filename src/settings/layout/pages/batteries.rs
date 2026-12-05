@@ -33,8 +33,19 @@ pub(in crate::settings::layout) fn batteries(col: &mut Column, model: &Model) {
     sorted.sort_by_key(|x| x.level);
     for battery in sorted {
         let low = battery.level <= b.low_at;
-        let desc = low.then(|| (tr("Low: charge it soon", "Faible : rechargez-le bientôt").to_string(), Tone::Warn));
-        let card = col.card(Some(battery.kind.glyph()), battery.name.clone(), desc, off, None);
+        let warning = tr("Low: charge it soon", "Faible : rechargez-le bientôt");
+        // Earbuds: each bud's level and the case's under the name (the level beside it is the lower bud's).
+        let desc = match (battery.buds.as_ref().map(|buds| crate::calendar::words().buds(buds)), low) {
+            (Some(parts), true) => Some((format!("{parts} · {warning}"), Tone::Warn)),
+            (Some(parts), false) => Some((parts, Tone::Plain)),
+            (None, true) => Some((warning.to_string(), Tone::Warn)),
+            (None, false) => None,
+        };
+        // The icon picked for its sound device, when it has one, in place of its kind's glyph.
+        let card = col.card(if battery.icon.is_some() { None } else { Some(battery.kind.glyph()) }, battery.name.clone(), desc, off, None);
+        if let Some(icon) = battery.icon {
+            col.laid.push(R::new(card.x + 16.0, card.y, 24.0, CARD_H), Kind::Icon(icon));
+        }
         let r = R::new(card.right() - CARD_PAD - LEVEL_W, card.y, LEVEL_W, CARD_H);
         col.laid.push(r, Kind::Level { level: battery.level, low });
     }

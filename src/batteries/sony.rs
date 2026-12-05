@@ -149,7 +149,9 @@ unsafe fn ask(address: u64, service: Service) -> Option<Reading> {
     let answer = service.battery + 1;
     if let Some(p) = link.request(&[service.battery, DUAL], answer) {
         if let Some(buds) = buds(&p) {
-            let case = link.request(&[service.battery, CASE], answer).and_then(|p| one(&p, CASE));
+            // The case's level is what the buds last heard in it: with them out, its charging flag
+            // can hold long after it was unplugged (a WF-1000XM6 said `5F 01` on a case left alone).
+            let case = link.request(&[service.battery, CASE], answer).and_then(|p| one(&p, CASE)).map(|c| Part { charging: false, ..c });
             return Some(Reading::Buds(Buds { case, ..buds }));
         }
     }

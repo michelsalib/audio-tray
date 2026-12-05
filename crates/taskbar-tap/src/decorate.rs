@@ -62,27 +62,30 @@ const XAML_NS_X: &str = "http://schemas.microsoft.com/winfx/2006/xaml";
 pub const SEGMENT_OUT: &str = "AudioTrayOutput";
 pub const SEGMENT_IN: &str = "AudioTrayInput";
 
-/// The lit half is flush: the pill's radius on its outer corners, square in the middle.
-/// Insets and centre gaps both looked wrong; see FINDINGS.md, "The hover treatment".
-const HOVER_INNER_RADIUS: u32 = 0;
+/// The hover is a glyph lift, no plate: each segment carries its icons twice, at rest size and
+/// at [`GLYPH_LIFT_PX`], and hover cross-fades from one to the other. Plates over the pill
+/// (flush halves, inset chips) all looked heavy next to Explorer's own plate; see FINDINGS.md,
+/// "The hover treatment". Two copies rather than a `ScaleTransform`: opacity is the one property
+/// the handlers can set without more WinRT plumbing.
+const GLYPH_LIFT_PX: u32 = 18;
 
-/// Opacity of the white plate used when there is no pill to tint.
-const HOVER_OPACITY_PLAIN: f64 = 0.10;
-/// Opacity of the accent plate used on the pill.
-const HOVER_OPACITY_ACCENT: f64 = 0.30;
+/// Name suffix of a segment's lifted copy (its parts are `{segment}Lift{part}`).
+const LIFT: &str = "Lift";
+/// Name suffix of the `Grid` holding one copy of a segment's icons.
+pub const PART_ICONS: &str = "Icons";
 
-/// The hover plate's brush and the opacity it is lit to: the accent itself on the pill
-/// (white bleaches it; see FINDINGS.md, "The hover treatment"), a faint white wash without one.
-fn hover_plate(accent: Option<[u8; 3]>) -> (String, f64) {
-    match accent {
-        Some([r, g, b]) => (format!("#FF{r:02X}{g:02X}{b:02X}"), HOVER_OPACITY_ACCENT),
-        None => ("#FFFFFFFF".to_string(), HOVER_OPACITY_PLAIN),
-    }
+/// On the pill, resting glyphs are dimmed so the hovered one stands out by coming to full white.
+/// Without a pill they stay at full strength, like the tray's other icons.
+const REST_OPACITY_ACCENT: f64 = 0.72;
+
+/// Opacity of a segment's resting icons, for the strip as configured.
+pub fn rest_opacity(accent: Option<[u8; 3]>) -> f64 {
+    if accent.is_some() { REST_OPACITY_ACCENT } else { 1.0 }
 }
 
-/// Opacity the hover handlers light the plate to, for the strip as configured.
-pub fn hover_opacity(accent: Option<[u8; 3]>) -> f64 {
-    hover_plate(accent).1
+/// The `x:Name` of a segment's lifted copy.
+pub fn lifted(segment: &str) -> String {
+    format!("{segment}{LIFT}")
 }
 
 /// Accent alpha: half, to match the Control Center button's weight. Applied as alpha (not
@@ -382,8 +385,8 @@ mod tests {
     fn the_markup_names_every_part_a_restyle_needs() {
         for accent in [None, Some([0x20, 0x40, 0x60])] {
             let markup = strip_markup(StripState { accent, ..StripState::default() });
-            for segment in [SEGMENT_OUT, SEGMENT_IN] {
-                for part in [PART_GLYPH, PART_MUTED, PART_WIRELESS, PART_ROUND, PART_REC] {
+            for segment in [SEGMENT_OUT.to_string(), lifted(SEGMENT_OUT), SEGMENT_IN.to_string(), lifted(SEGMENT_IN)] {
+                for part in [PART_GLYPH, PART_MUTED, PART_WIRELESS, PART_ROUND, PART_REC, PART_ICONS] {
                     let name = format!(r#"x:Name="{segment}{part}""#);
                     assert_eq!(markup.matches(&name).count(), 1, "{name} with accent {accent:?}");
                 }
@@ -432,6 +435,7 @@ mod tests {
 /// padded by the ring's overhang: an `Ellipse` outside its parent gets clipped by the tray,
 /// unlike font ink overshoot. The padding is equal on all sides, so the wrapper does not move
 /// the icons (tested by `the_badge_keeps_its_offset_from_the_glyph_centre`).
+#[allow(clippy::too_many_arguments)]
 fn segment_icons(
     name: &str,
     glyph: char,
@@ -440,6 +444,7 @@ fn segment_icons(
     base: Option<&str>,
     muted: bool,
     recording: bool,
+    opacity: f64,
 ) -> String {
     let show = shown(glyph, muted, recording);
     let icons = [
@@ -452,8 +457,9 @@ fn segment_icons(
     let Badge { grid, width, thickness, left, top } = badge_geometry(f64::from(size));
     let rec = visibility(show.recording);
     format!(
-        r##"      <Grid Width="{grid:.2}" Height="{grid:.2}"
+        r##"      <Grid x:Name="{name}{PART_ICONS}" Width="{grid:.2}" Height="{grid:.2}" Opacity="{opacity}"
             VerticalAlignment="Center" HorizontalAlignment="Center">
+        <Grid.OpacityTransition><ScalarTransition Duration="0:0:0.12"/></Grid.OpacityTransition>
 {icons}
         <Ellipse x:Name="{name}{PART_REC}" Visibility="{rec}"
                  Width="{width:.2}" Height="{width:.2}" Fill="{RECORDING_FILL}"
@@ -472,8 +478,10 @@ fn segment_icons(
 /// XAML UI thread only, behind the sweep's quiet gate.
 pub unsafe fn restyle_in_place(diagnostics: &IXamlDiagnostics, state: StripState) -> bool {
     let segments = [
-        (SEGMENT_OUT, state.output_glyph, state.output_muted, false),
-        (SEGMENT_IN, state.input_glyph, state.input_muted, state.input_recording),
+        (SEGMENT_OUT.to_string(), state.output_glyph, state.output_muted, false),
+        (lifted(SEGMENT_OUT), state.output_glyph, state.output_muted, false),
+        (SEGMENT_IN.to_string(), state.input_glyph, state.input_muted, state.input_recording),
+        (lifted(SEGMENT_IN), state.input_glyph, state.input_muted, state.input_recording),
     ];
     let mut ok = true;
     for (name, glyph, muted, recording) in segments {
@@ -507,31 +515,23 @@ pub unsafe fn restyle_in_place(diagnostics: &IXamlDiagnostics, state: StripState
 /// no `Foreground` and so follow the taskbar's theme brush.
 fn strip_markup(state: StripState) -> String {
     let base = state.accent.map(|rgb| on_accent(rgb, state.accent_alpha));
-    let (plate, _) = hover_plate(state.accent);
-    // `leading` is the left half; the plates are mirrored (outer corners rounded).
+    let rest = rest_opacity(state.accent);
     let segment = |name: &str,
                    glyph: char,
                    muted_glyph: char,
                    size: u32,
                    width: u32,
                    muted: bool,
-                   recording: bool,
-                   leading: bool| {
-        // CornerRadius order: top-left, top-right, bottom-right, bottom-left.
-        let corners = if leading {
-            format!("{PILL_RADIUS},{HOVER_INNER_RADIUS},{HOVER_INNER_RADIUS},{PILL_RADIUS}")
-        } else {
-            format!("{HOVER_INNER_RADIUS},{PILL_RADIUS},{PILL_RADIUS},{HOVER_INNER_RADIUS}")
-        };
+                   recording: bool| {
         // `Background="Transparent"` is load-bearing: a null background is not hit-testable.
-        // The plate is pre-built at `Opacity="0"` so hover only sets a double.
+        // The lifted copy is pre-built at `Opacity="0"` so hover only sets doubles.
         format!(
             r##"    <Grid x:Name="{name}" Width="{width}" Background="Transparent">
-      <Border x:Name="{name}Hover" Background="{plate}" Opacity="0"
-              CornerRadius="{corners}"/>
+{}
 {}
     </Grid>"##,
-            segment_icons(name, glyph, muted_glyph, size, base, muted, recording)
+            segment_icons(name, glyph, muted_glyph, size, base, muted, recording, rest),
+            segment_icons(&lifted(name), glyph, muted_glyph, GLYPH_LIFT_PX, base, muted, recording, 0.0)
         )
     };
 
@@ -550,7 +550,6 @@ fn strip_markup(state: StripState) -> String {
             SEGMENT_W,
             state.output_muted,
             false,
-            true,
         ),
         segment(
             SEGMENT_IN,
@@ -560,7 +559,6 @@ fn strip_markup(state: StripState) -> String {
             SEGMENT_W,
             state.input_muted,
             state.input_recording,
-            false,
         ),
     );
 

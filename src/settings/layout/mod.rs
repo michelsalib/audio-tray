@@ -308,6 +308,8 @@ pub(super) enum Button {
     /// Windows' page where Audio Tray is allowed to read notifications.
     AllowNotifications,
     Restart,
+    /// Look for a newer release now.
+    CheckUpdate,
     Releases,
     ConfigFolder,
     Quit,

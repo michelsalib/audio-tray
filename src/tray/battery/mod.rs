@@ -160,9 +160,16 @@ fn image(look: &OwnLook) -> anyhow::Result<Icon> {
     Ok(Icon::from_rgba(render::render(look.style, &look.levels, size, look.palette), size, size)?)
 }
 
-/// A device's line: its name and level, "low" said in words where it is (not by colour alone).
+/// A device's line: its name and level, "low" said in words where it is (not by colour alone);
+/// earbuds', each part's level, then "(low)" when the lower bud is.
 pub(crate) fn device_line(device: &Battery, low_at: u8, words: &Words) -> String {
-    (words.labelled)(&device.name, &words.level(device.level, device.level <= low_at))
+    let low = device.level <= low_at;
+    let level = match &device.buds {
+        Some(buds) if low => format!("{} ({})", words.buds(buds), words.low),
+        Some(buds) => words.buds(buds),
+        None => words.level(device.level, low),
+    };
+    (words.labelled)(&device.name, &level)
 }
 
 /// A battery icon's tooltip: this PC's battery (with one), then each device's, lowest first; at
@@ -240,7 +247,7 @@ mod tests {
     use crate::hub::BatteryKind;
 
     fn device(name: &str, level: u8) -> Battery {
-        Battery { id: name.into(), name: name.into(), kind: BatteryKind::Mouse, level }
+        Battery { id: name.into(), name: name.into(), kind: BatteryKind::Mouse, level, buds: None }
     }
 
     fn english() -> &'static Words {
@@ -253,6 +260,18 @@ mod tests {
         let pc = SystemBattery { level: 62, plugged: true, charging: true, saver: false, left: None };
         let tip = tip(Some(&pc), &[device("Mouse", 78), device("Headset", 12)], 20, english());
         assert_eq!(tip, "This PC: 62% · Charging\nHeadset: 12% (low)\nMouse: 78%");
+    }
+
+    /// Earbuds: each bud's level and the case's, "(low)" after them when the lower bud is.
+    #[test]
+    fn earbuds_say_each_part() {
+        use crate::hub::{Buds, Part};
+        let part = |level| Part { level, charging: false };
+        let buds = Buds { left: part(14), right: part(26), case: Some(Part { level: 52, charging: true }) };
+        let earbuds = Battery { buds: Some(buds), kind: BatteryKind::Headset, ..device("WF-1000XM6", buds.level()) };
+        assert_eq!(device_line(&earbuds, 20, english()), "WF-1000XM6: L 14% · R 26% · Case 52% (charging) (low)");
+        let fine = Battery { buds: Some(Buds { case: None, ..buds }), ..device("WF-1000XM6", 14) };
+        assert_eq!(device_line(&fine, 10, english()), "WF-1000XM6: L 14% · R 26%");
     }
 
     /// More devices than Windows shows: the tooltip ends on how many were left out, within its room.

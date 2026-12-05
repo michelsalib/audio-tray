@@ -17,13 +17,17 @@
 //! The devices on a Logitech receiver ([`hidpp`]) and Razer headsets on theirs ([`razer`]) are
 //! other sources: Windows knows nothing of them, so they are asked, and nothing says when their
 //! level moves. More watchers wake the thread when such a receiver comes or goes; while one is
-//! plugged in, it reads again every [`POLL`] as well.
+//! plugged in, it reads again every [`POLL`] as well. Sony earbuds ([`sony`]) are asked the same
+//! way, while connected, for each bud's level and their case's (Windows hears only one).
 
 mod hid;
 mod hidpp;
 mod razer;
+mod sony;
 mod system;
 
+#[cfg(feature = "dev")]
+pub use sony::probe as sony_probe;
 pub use system::{presence, refresh_presence, system, watch_power, Presence, SystemBattery, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST};
 
 use std::collections::HashMap;
@@ -108,13 +112,15 @@ pub const MIN_SHOWN: f32 = 0.06;
 #[derive(Default)]
 struct Sources {
     logitech: hidpp::Cache,
+    sony: sony::Cache,
 }
 
 impl Sources {
     /// Every level, and whether a receiver is plugged in (whose devices must be polled).
     fn read(&mut self) -> (Vec<Battery>, bool) {
         let mut list = collect().unwrap_or_default();
-        let mut polled = false;
+        // Sony's own levels replace what Windows heard from them.
+        let mut polled = sony::read(&mut list, &mut self.sony);
         for receivers in [hidpp::read(&mut self.logitech), razer::read()] {
             polled |= receivers.is_some();
             list.extend(receivers.unwrap_or_default());
@@ -173,6 +179,7 @@ impl Gathered {
             name: root.name.or(self.name).unwrap_or_else(|| "Device".to_string()),
             kind: root.category.as_deref().map_or(BatteryKind::Other, BatteryKind::from_category),
             level: self.level?.min(100),
+            buds: None,
         })
     }
 }
@@ -386,7 +393,7 @@ pub fn trace(secs: u64) {
             let wakes = WAKES.load(std::sync::atomic::Ordering::Relaxed);
             println!("[{:6.1}s] {} device(s), {wakes} watcher callback(s) so far", start.elapsed().as_secs_f32(), list.len());
             for b in list {
-                println!("  {:<28} {:>3}%  {:<8?} {}", b.name, b.level, b.kind, b.id);
+                println!("  {:<28} {:>3}%  {:<8?} {}{}", b.name, b.level, b.kind, b.id, b.buds.map_or(String::new(), |d| format!("  {d:?}")));
             }
         })
     });

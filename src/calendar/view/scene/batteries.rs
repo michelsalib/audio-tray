@@ -1,5 +1,5 @@
 //! The batteries' card laid out: this PC's battery (with one), then each device's level as a bar,
-//! its number and, when low, the word. Nothing on it is a target but the footer: it is read, not
+//! its number and, when low, the word (earbuds: each bud's and the case's under the name). Nothing on it is a target but the footer: it is read, not
 //! worked (the tooltip of the battery icon says the same for a screen reader).
 
 use super::*;
@@ -55,8 +55,8 @@ pub(super) fn batteries(ink: &mut Layout, card: R, input: &Input) {
     let head = R::new(x, card.y + 10.0, w, 32.0);
     ink.text(R::new(head.x + 8.0, head.y, head.w - 16.0, head.h), t.batteries, Font::Strong, Ink::Text, Align::Left);
     match input.pc {
-        Some(_) => footer(ink, card, '\u{E83F}', t.power_settings),
-        None => footer(ink, card, '\u{E702}', t.bluetooth_settings),
+        Some(_) => footer(ink, card, '\u{E83F}', t.power_settings, input.update),
+        None => footer(ink, card, '\u{E702}', t.bluetooth_settings, input.update),
     }
     let area = R::new(card.x, head.bottom() + 6.0, card.w, card.bottom() - FOOTER_H - 4.0 - (head.bottom() + 6.0));
     ink.draw(area, Draw::Clip);
@@ -83,7 +83,15 @@ pub(super) fn batteries(ink: &mut Layout, card: R, input: &Input) {
         let number_w = if low { NUMBER_LOW_W } else { NUMBER_W };
         let number = R::new(row.right() - 8.0 - number_w, row.y, number_w, row.h);
         let track = R::new(number.x - 6.0 - BAR_W, row.y + (row.h - BAR_H) / 2.0, BAR_W, BAR_H);
-        ink.text(R::new(row.x + NAME_X, row.y, track.x - 12.0 - (row.x + NAME_X), row.h), device.name.clone(), Font::Body, Ink::Text, Align::Left);
+        let name_w = track.x - 12.0 - (row.x + NAME_X);
+        match &device.parts {
+            // Earbuds: each part's level under the name, the row's bar and number the lower bud's.
+            Some(parts) => {
+                ink.text(R::new(row.x + NAME_X, row.y + 3.0, name_w, 20.0), device.name.clone(), Font::Body, Ink::Text, Align::Left);
+                ink.text(R::new(row.x + NAME_X, row.y + 23.0, name_w, 18.0), parts.clone(), Font::Caption, Ink::Text2, Align::Left);
+            }
+            None => ink.text(R::new(row.x + NAME_X, row.y, name_w, row.h), device.name.clone(), Font::Body, Ink::Text, Align::Left),
+        }
         ink.draw(track, Draw::Rect { fill: Fill::Mark, radius: BAR_H / 2.0 });
         let fill = Fill::Rgb(device.tone.rgb(input.light));
         ink.draw(R::new(track.x, track.y, track.w * (device.level as f32 / 100.0).clamp(MIN_SHOWN, 1.0), track.h), Draw::Rect { fill, radius: BAR_H / 2.0 });

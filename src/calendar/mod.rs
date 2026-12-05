@@ -46,6 +46,8 @@ pub const CLOSE: usize = 1;
 pub const NOTIFICATIONS: usize = 2;
 /// [`WM_CALENDAR`]'s `wParam`: Do not disturb was switched (by anyone).
 pub const QUIET: usize = 3;
+/// [WM_CALENDAR]'s `wParam`: the Day/Month switch was flipped (`lParam` 1 for Day), to keep.
+pub const VIEW: usize = 4;
 
 /// The open panel's card on screen, for the mouse hook: a click outside it closes it even when
 /// Windows kept the foreground from it.

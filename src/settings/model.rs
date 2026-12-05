@@ -72,6 +72,8 @@ pub(super) struct Model {
     pub status: Status,
     /// A staged update's version.
     pub update: Option<String>,
+    /// Where the update check asked for (About) stands.
+    pub check: crate::update::Check,
     /// A one-off message in place of a button's value (a paste that found the wrong thing).
     pub hint: Option<(Button, &'static str, Tone)>,
     /// The players Edge can put to sleep ([`crate::integrations::edge`]).
@@ -104,6 +106,7 @@ impl Model {
             monitors: Vec::new(),
             status: Status::default(),
             update: None,
+            check: crate::update::Check::Idle,
             hint: None,
             open: None,
             edge_sleep: crate::integrations::edge::players_at_risk(),

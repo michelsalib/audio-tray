@@ -192,7 +192,7 @@ pub(super) fn day_body(ink: &mut Layout, card: R, input: &Input, plan: &DayPlan,
     ink.draw(area, Draw::Unclip);
     scrollbar(ink, area, content, scroll);
 
-    footer(ink, card, '\u{E787}', words().date_settings);
+    footer(ink, card, '\u{E787}', words().date_settings, input.update);
     Some((area, max))
 }
 

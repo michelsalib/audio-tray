@@ -244,6 +244,7 @@ fn create(config: &Config) -> Result<()> {
         .map(|(_, state)| Status::of(&state))
         .unwrap_or_else(|| Status { batteries: crate::batteries::read(), ..Default::default() });
     model.update = crate::update::pending_version();
+    model.check = crate::update::check_state();
     model.read_keyboards();
     model.calendar = crate::calendar::status(&config.calendar.setup());
     let mut window = Window {
@@ -602,6 +603,15 @@ impl Window {
             Button::Restart => {
                 crate::tray::post(WM_SETTINGS, RESTART, 0);
             }
+            Button::CheckUpdate => {
+                // The check's thread wakes this window when it is done (its outcome is read then).
+                let open = HWND_OPEN.with(Cell::get);
+                crate::update::check_now(move || unsafe {
+                    let _ = PostMessageW(Some(HWND(open as *mut _)), WM_FOLLOW, WPARAM(0), LPARAM(0));
+                });
+                self.model.check = crate::update::check_state();
+                self.refresh();
+            }
             Button::Quit => {
                 crate::tray::post(WM_SETTINGS, QUIT, 0);
             }
@@ -854,6 +864,7 @@ impl Window {
             self.model.calendar = crate::calendar::status(&self.model.config.calendar.setup());
         }
         self.model.update = crate::update::pending_version();
+        self.model.check = crate::update::check_state();
         self.refresh();
     }
 }

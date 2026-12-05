@@ -48,6 +48,88 @@ pub fn set_pending_version(v: impl Into<String>) {
     }
 }
 
+/// Where a check the user asked for (Settings > About) stands.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum Check {
+    /// None asked for since the start.
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    /// A newer release, found but not applied: a debug build never replaces itself.
+    Newer(String),
+    /// GitHub unreachable, or the download refused.
+    Failed,
+}
+
+static CHECK: Mutex<Check> = Mutex::new(Check::Idle);
+
+/// Where the last asked-for check stands.
+pub fn check_state() -> Check {
+    CHECK.lock().map(|c| c.clone()).unwrap_or_default()
+}
+
+fn set_check(state: Check) {
+    if let Ok(mut c) = CHECK.lock() {
+        *c = state;
+    }
+}
+
+/// Check for a newer release now, on a thread of its own: a release build downloads and stages it
+/// (then [`pending_version`] has it and a restart applies it), a debug build only says whether
+/// there is one. `done` runs on that thread once [`check_state`] has the outcome. Nothing happens
+/// while a check runs already.
+pub fn check_now(done: impl FnOnce() + Send + 'static) {
+    {
+        let Ok(mut c) = CHECK.lock() else { return };
+        if *c == Check::Checking {
+            return;
+        }
+        *c = Check::Checking;
+    }
+    std::thread::spawn(move || {
+        let state = if cfg!(debug_assertions) {
+            match latest_version() {
+                Ok(latest) if self_update::version::bump_is_greater(self_update::cargo_crate_version!(), &latest).unwrap_or(false) => Check::Newer(latest),
+                Ok(_) => Check::UpToDate,
+                Err(e) => {
+                    eprintln!("audio-tray: update check failed: {e:#}");
+                    Check::Failed
+                }
+            }
+        } else {
+            match check_and_apply(false) {
+                Ok(self_update::VersionStatus::Updated(v)) => {
+                    set_pending_version(v);
+                    Check::Idle
+                }
+                Ok(_) => {
+                    repair_stale_tap(false);
+                    Check::UpToDate
+                }
+                Err(e) => {
+                    eprintln!("audio-tray: update check failed: {e:#}");
+                    Check::Failed
+                }
+            }
+        };
+        set_check(state);
+        done();
+    });
+}
+
+/// The newest release's version, without downloading it.
+fn latest_version() -> Result<String> {
+    let releases = self_update::backends::github::ReleaseList::configure()
+        .repo_owner(REPO_OWNER)
+        .repo_name(REPO_NAME)
+        .build()
+        .context("configuring the release lookup")?
+        .fetch()
+        .context("listing releases")?;
+    Ok(releases.into_vec().first().context("no release published")?.version().to_string())
+}
+
 /// Spawn the background update check. Errors are only logged. No-op in debug builds.
 pub fn spawn_background_check() {
     if cfg!(debug_assertions) {

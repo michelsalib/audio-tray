@@ -43,7 +43,13 @@ pub(super) fn lines(view: &View) -> (Option<scene::PcBattery>, Vec<scene::Device
     devices.sort_by_key(|b| b.level);
     let devices = devices
         .into_iter()
-        .map(|b| scene::DeviceBattery { glyph: b.kind.glyph(), name: b.name, level: b.level, tone: Tone::of(b.level, low_at) })
+        .map(|b| scene::DeviceBattery {
+            glyph: b.kind.glyph(),
+            name: b.name,
+            level: b.level,
+            tone: Tone::of(b.level, low_at),
+            parts: b.buds.map(|buds| t.buds(&buds)),
+        })
         .collect();
     (pc, devices)
 }

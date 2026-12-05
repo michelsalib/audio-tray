@@ -91,9 +91,6 @@ thread_local! {
     static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
     /// The drawing kit of the last panel, kept for the next (its pictures stay decoded).
     static SPARE_GFX: RefCell<Option<Gfx>> = const { RefCell::new(None) };
-    /// The calendar opens on the view it was left on (the header's Day/Month switch), while the app
-    /// runs.
-    static DAY_VIEW: Cell<bool> = const { Cell::new(false) };
     static FLAGS: Flags = const {
         Flags { open: Cell::new(0), closed_at: Cell::new(None), closing: Cell::new(false), held: Cell::new(false), raising: Cell::new(false) }
     };
@@ -388,7 +385,8 @@ fn make(config: &Config, panel: Panel, windowless: bool) -> Result<View> {
         clocks_at: 0,
         hero: None,
         rows: Vec::new(),
-        day_view: DAY_VIEW.with(Cell::get),
+        // The view it was left on, kept in the config.
+        day_view: config.calendar.day_view,
         scroll_due: true,
         detail: None,
         toasts: Vec::new(),
@@ -532,6 +530,7 @@ fn empty_input() -> scene::Input {
         focus: None,
         pressed: None,
         flash: None,
+        update: false,
         caret: false,
     }
 }
@@ -677,6 +676,7 @@ impl View {
             notice,
             focus: self.focus,
             pressed: self.pressed,
+            update: crate::update::pending_version().is_some(),
             flash: self.flash.as_ref().filter(|(_, at)| at.elapsed() < FLASH_FOR).map(|(text, _)| text.clone()),
             grid: self.grid(),
             rows_max: self.config.calendar.rows.max(1) as usize,
@@ -1218,7 +1218,9 @@ impl View {
             Hit::Day(day) => self.select(day),
             Hit::ShowDay | Hit::ShowMonth => {
                 self.day_view = hit == Hit::ShowDay;
-                DAY_VIEW.with(|d| d.set(self.day_view));
+                // The tray keeps it in the config: the next open (and the next run) starts on it.
+                self.config.calendar.day_view = self.day_view;
+                crate::tray::post(super::WM_CALENDAR, super::VIEW, self.day_view as isize);
                 self.list_scroll = 0.0;
                 self.scroll_due = true;
                 // The month shown is the picked day's.
@@ -1260,6 +1262,13 @@ impl View {
                     close();
                     crate::tray::post(crate::settings::WM_OPEN_SETTINGS, page, 0);
                 }))
+            }
+            Hit::Restart => {
+                // The update is on disk: the tray relaunches into it.
+                return Some(Box::new(|| {
+                    close();
+                    crate::tray::post(crate::settings::WM_SETTINGS, crate::settings::RESTART, 0);
+                }));
             }
             Hit::WindowsSettings => {
                 let page = match self.panel {

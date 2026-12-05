@@ -253,6 +253,7 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
                 }
             }
         }
+        Some("--sony-battery") => crate::batteries::sony_probe(),
         Some("--battery-toast") => crate::toast::show("G705 Mouse battery low", "12% left. Time to charge it.")?,
         // Audio Tray's own notices as the tray sends them (tagged), and a call and a chat.
         Some("--own-toast") => {

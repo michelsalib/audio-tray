@@ -137,6 +137,7 @@ pub(super) fn draw(pen: &Pen, scene: &Scene, p: &Palette, area: Option<R>) {
         Fill::Mark => p.text.alpha(0.5),
         Fill::Tip => p.tip,
         Fill::OnAccentWash => p.on_accent.alpha(0.18),
+        Fill::AccentWash => p.accent.alpha(0.20),
         Fill::Rgb(rgb) => Color::rgb(rgb),
         Fill::Rgba(rgb, a) => Color::rgb(rgb).alpha(a as f32 / 255.0),
     };

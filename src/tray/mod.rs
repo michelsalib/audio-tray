@@ -508,6 +508,15 @@ fn handle(msg: Queued) {
             crate::calendar::quiet_changed();
             reschedule();
         }
+        crate::calendar::WM_CALENDAR if msg.wparam == crate::calendar::VIEW => {
+            with_tray(|tray| {
+                tray.config.calendar.day_view = msg.lparam != 0;
+                if let Err(e) = tray.config.save() {
+                    eprintln!("calendar: could not keep the Day/Month view ({e:#})");
+                }
+                crate::settings::sync(&tray.config);
+            });
+        }
         crate::calendar::WM_CALENDAR if msg.wparam == crate::calendar::NOTIFICATIONS => {
             if let Some(config) = with_tray(|tray| tray.config.clone()) {
                 crate::calendar::notifications_changed(&config);

@@ -100,6 +100,8 @@ pub struct DeviceBattery {
     pub name: String,
     pub level: u8,
     pub tone: crate::batteries::Tone,
+    /// Earbuds' parts, worded ("L 24% · R 26% · Case 52%"), under the name.
+    pub parts: Option<String>,
 }
 
 /// A colour of the palette.
@@ -137,6 +139,8 @@ pub enum Fill {
     Tip,
     /// A wash of the on-accent colour over the accent (a glance's glyph disc, its countdown).
     OnAccentWash,
+    /// A faint accent disc under a call to action (the audio panel's restart-to-update).
+    AccentWash,
     /// A colour of its own, at an opacity (0..255): an app's, a call's buttons, confetti.
     Rgba([u8; 3], u8),
     Rgb([u8; 3]),
@@ -207,6 +211,8 @@ pub enum Hit {
     Focus,
     /// Audio Tray's settings (the footer's gear).
     Settings,
+    /// Restart into the staged update (the footer's accent button).
+    Restart,
     /// Windows' own settings for what the card shows (the footer's labelled link).
     WindowsSettings,
     Clocks,
@@ -437,6 +443,8 @@ pub struct Input {
     pub pressed: Option<Hit>,
     /// A word for a moment (Windows refused something).
     pub flash: Option<String>,
+    /// An update is staged: the footer offers a restart into it, as the audio panel's does.
+    pub update: bool,
     /// The height the card may take.
     pub room: f32,
     /// The card's height while it eases to its own ([`natural_height`]); `None`: its own.
@@ -770,6 +778,7 @@ fn tip_text(hit: Hit, input: &Input) -> Option<String> {
         Hit::Prev => t.previous_month,
         Hit::Next => t.next_month,
         Hit::Settings => t.settings,
+        Hit::Restart => t.restart_to_update,
         Hit::Back => t.back,
         Hit::Dismiss(_) => t.dismiss,
         Hit::DismissGroup(_) => t.clear_app,
@@ -832,8 +841,9 @@ fn scrollbar(ink: &mut Layout, area: R, content: f32, scroll: f32) {
 
 /// A card's foot, the same on every panel (the audio panel's too): a darker strip under a
 /// hairline, on the left a labelled link to Windows' own settings for what the card shows
-/// (`glyph`, `label`), on the right Audio Tray's settings as a round gear.
-fn footer(ink: &mut Layout, card: R, glyph: char, label: &str) {
+/// (`glyph`, `label`), on the right Audio Tray's settings as a round gear; with an `update` staged,
+/// a restart into it left of the gear, on an accent disc.
+fn footer(ink: &mut Layout, card: R, glyph: char, label: &str, update: bool) {
     // The audio panel's measures (`flyout::theme`): glyph at 16, label at 44, a 32-high pill from
     // 4 in; the round button 9 from the edge.
     let fy = card.bottom() - FOOTER_H;
@@ -841,7 +851,9 @@ fn footer(ink: &mut Layout, card: R, glyph: char, label: &str) {
     ink.draw(R::new(card.x, fy, card.w, 1.0), Draw::Rect { fill: Fill::Divider, radius: 0.0 });
     let cy = fy + FOOTER_H / 2.0;
     let gear = R::new(card.right() - 9.0 - 32.0, cy - 16.0, 32.0, 32.0);
-    let label_w = (text_w(label, Font::Body) + 4.0).min(gear.x - 8.0 - (card.x + 44.0));
+    let restart = update.then(|| R::new(gear.x - 8.0 - 32.0, gear.y, 32.0, 32.0));
+    let leftmost = restart.unwrap_or(gear);
+    let label_w = (text_w(label, Font::Body) + 4.0).min(leftmost.x - 8.0 - (card.x + 44.0));
     let link = R::new(card.x + 4.0, cy - 16.0, 44.0 - 4.0 + label_w + 10.0, 32.0);
     ink.plate(link, Hit::WindowsSettings, 4.0);
     // 16 DIP glyphs, as the audio panel's footer.
@@ -849,6 +861,12 @@ fn footer(ink: &mut Layout, card: R, glyph: char, label: &str) {
     ink.text(R::new(card.x + 44.0, cy - 10.0, label_w, 20.0), label, Font::Body, Ink::Text, Align::Left);
     ink.plate(gear, Hit::Settings, 16.0);
     ink.glyph(gear, '\u{E713}', Font::Icon, Ink::Text);
+    if let Some(restart) = restart {
+        // The audio panel's call to action: the update glyph in the accent, on a faint accent disc.
+        ink.draw(restart, Draw::Rect { fill: Fill::AccentWash, radius: 16.0 });
+        ink.plate(restart, Hit::Restart, 16.0);
+        ink.glyph(restart, crate::icons::glyph::UPDATE, Font::Icon, Ink::Accent);
+    }
 }
 
 #[cfg(test)]
@@ -862,6 +880,7 @@ mod tests {
             focus: None,
             pressed: None,
             flash: None,
+            update: false,
             room: 760.0,
             card_h: None,
             grid: Grid::Comfortable,
@@ -921,7 +940,7 @@ mod tests {
         Input {
             panel: Panel::Batteries,
             pc: pc.then(|| PcBattery { level: 43, tone: crate::batteries::Tone::Fair, charging: true, state: "Charging".into() }),
-            devices: (0..devices).map(|n| DeviceBattery { glyph: '\u{E962}', name: format!("Device {n}"), level: level(n), tone: crate::batteries::Tone::of(level(n), 20) }).collect(),
+            devices: (0..devices).map(|n| DeviceBattery { glyph: '\u{E962}', name: format!("Device {n}"), level: level(n), tone: crate::batteries::Tone::of(level(n), 20), parts: None }).collect(),
             ..input()
         }
     }
@@ -942,6 +961,33 @@ mod tests {
             let r = full.items.iter().find(|(_, d)| matches!(d, Draw::Text { text, .. } if *text == name)).map(|(r, _)| *r).expect("drawn");
             assert!(r.bottom() <= full.main.bottom() - FOOTER_H);
         }
+    }
+
+    /// An update staged: every panel's footer offers the restart, left of the gear, as the audio
+    /// panel's does; none without one.
+    #[test]
+    fn every_footer_offers_a_staged_update() {
+        for panel in [Panel::Calendar, Panel::Notifications, Panel::Batteries] {
+            let plain = build(&Input { panel, ..input() });
+            assert!(!plain.hits.iter().any(|(_, h)| *h == Hit::Restart), "{panel:?}");
+            let s = build(&Input { panel, update: true, ..input() });
+            let at = |hit| s.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| *r).unwrap_or_else(|| panic!("{panel:?}: no {hit:?}"));
+            let (restart, gear, link) = (at(Hit::Restart), at(Hit::Settings), at(Hit::WindowsSettings));
+            assert!(restart.right() < gear.x && link.right() < restart.x && (restart.y - gear.y).abs() < 0.5, "{panel:?}");
+        }
+    }
+
+    /// Earbuds: their parts' line under the name, both inside the row, left of the level's bar.
+    #[test]
+    fn earbuds_say_their_parts_under_the_name() {
+        let mut input = batteries_input(false, 1);
+        input.devices[0].parts = Some("L 24% · R 26% · Case 52%".into());
+        let s = build(&input);
+        let find = |what: &str| s.items.iter().find(|(_, d)| matches!(d, Draw::Text { text, .. } if text == what)).map(|(r, _)| *r).expect("drawn");
+        let (name, parts) = (find("Device 0"), find("L 24% · R 26% · Case 52%"));
+        assert!(name.bottom() <= parts.y + 0.5 && parts.bottom() - name.y <= DEVICE_H, "{name:?} then {parts:?}");
+        let bar = s.items.iter().filter(|(_, d)| matches!(d, Draw::Rect { fill: Fill::Mark, .. })).map(|(r, _)| *r).next_back().expect("track");
+        assert!(parts.right() < bar.x);
     }
 
     /// Many devices on a short screen: the card stops at the room it has.

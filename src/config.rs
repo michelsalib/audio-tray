@@ -98,6 +98,8 @@ pub struct Calendar {
     pub bell_middle_click: BellMiddleClick,
     /// Windows' additional clocks under the date.
     pub world_clocks: bool,
+    /// The calendar opens on the day view (its header's Day/Month switch, as last left).
+    pub day_view: bool,
 }
 
 /// A middle click on the bell.
@@ -150,6 +152,7 @@ impl Default for Calendar {
             take_over: false,
             bell_middle_click: BellMiddleClick::DoNotDisturb,
             world_clocks: true,
+            day_view: false,
         }
     }
 }

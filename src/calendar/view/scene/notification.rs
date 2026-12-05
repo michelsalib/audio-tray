@@ -214,7 +214,7 @@ pub(super) fn center(ink: &mut Layout, card: R, input: &Input) -> (R, f32) {
         }
         None => button(ink, '\u{E916}', Hit::Focus, false),
     }
-    footer(ink, card, '\u{EA8F}', words().notification_settings);
+    footer(ink, card, '\u{EA8F}', words().notification_settings, input.update);
 
     let top = head.bottom() + 6.0;
     let area = R::new(card.x, top, card.w, card.bottom() - FOOTER_H - 4.0 - top);

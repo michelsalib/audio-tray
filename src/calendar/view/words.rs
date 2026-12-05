@@ -95,11 +95,15 @@ pub struct Words {
     /// A level at or under the low one, said in words (not by its colour alone).
     pub low: &'static str,
     pub fully_charged: &'static str,
+    /// Earbuds' parts, each before its level: the left bud, the right one, the case.
+    pub bud_parts: [&'static str; 3],
     /// The footer's link on a PC without a battery: the devices' own page.
     pub bluetooth_settings: &'static str,
     /// Audio Tray's own battery icon's menu.
     pub show_batteries: &'static str,
     pub battery_settings: &'static str,
+    /// The footer's restart into a staged update.
+    pub restart_to_update: &'static str,
     /// "2 h 05 min left", from minutes.
     pub time_left: fn(u32) -> String,
     /// "43%" (French puts a space before it).
@@ -192,9 +196,11 @@ static EN: Words = Words {
     no_devices: "No connected device reports its battery",
     low: "low",
     fully_charged: "Fully charged",
+    bud_parts: ["L", "R", "Case"],
     bluetooth_settings: "Bluetooth & devices",
     show_batteries: "Show batteries",
     battery_settings: "Battery settings",
+    restart_to_update: "Restart to update",
     time_left: |m| if m < 60 { format!("{m} min left") } else { format!("{} h {:02} min left", m / 60, m % 60) },
     percent: |n| format!("{n}%"),
     labelled: |name, value| format!("{name}: {value}"),
@@ -280,9 +286,11 @@ static FR: Words = Words {
     no_devices: "Aucun appareil connecté n'indique sa batterie",
     low: "faible",
     fully_charged: "Entièrement chargée",
+    bud_parts: ["G", "D", "Boîtier"],
     bluetooth_settings: "Bluetooth et appareils",
     show_batteries: "Afficher les batteries",
     battery_settings: "Paramètres des batteries",
+    restart_to_update: "Redémarrer pour mettre à jour",
     time_left: |m| if m < 60 { format!("{m} min restantes") } else { format!("{} h {:02} min restantes", m / 60, m % 60) },
     percent: |n| format!("{n}\u{a0}%"),
     labelled: |name, value| format!("{name}\u{a0}: {value}"),
@@ -311,6 +319,18 @@ impl Words {
         } else {
             (self.percent)(level)
         }
+    }
+
+    /// Earbuds' levels, each part's: "L 24% · R 26% · Case 52% (charging)".
+    pub fn buds(&self, buds: &crate::hub::Buds) -> String {
+        let [l, r, c] = self.bud_parts;
+        let part = |name: &str, p: crate::hub::Part| {
+            let level = format!("{name} {}", (self.percent)(p.level));
+            if p.charging { format!("{level} ({})", self.charging.to_lowercase()) } else { level }
+        };
+        let mut parts = vec![part(l, buds.left), part(r, buds.right)];
+        parts.extend(buds.case.map(|p| part(c, p)));
+        parts.join(" · ")
     }
 
     /// This PC's battery's state, each part that holds ("Charging · Energy saver on").

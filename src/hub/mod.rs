@@ -320,8 +320,38 @@ pub struct Battery {
     pub id: String,
     pub name: String,
     pub kind: BatteryKind,
-    /// 0..=100.
+    /// 0..=100. Earbuds': the lower bud's (of those out of the case, when one is).
     pub level: u8,
+    /// Earbuds that say each bud's level and their case's (Sony's), else `None`.
+    pub buds: Option<Buds>,
+}
+
+/// A pair of earbuds' levels, each bud's and their case's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Buds {
+    pub left: Part,
+    pub right: Part,
+    /// Not said by every model, nor while the case is away.
+    pub case: Option<Part>,
+}
+
+/// One battery of a pair of earbuds: 0..=100, and whether it charges.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Part {
+    pub level: u8,
+    pub charging: bool,
+}
+
+impl Buds {
+    /// The level the pair reads as: the lower bud's, leaving out one charging in the case while the
+    /// other is worn.
+    pub fn level(&self) -> u8 {
+        match (self.left.charging, self.right.charging) {
+            (true, false) => self.right.level,
+            (false, true) => self.left.level,
+            _ => self.left.level.min(self.right.level),
+        }
+    }
 }
 
 /// Every fact any source can report.
@@ -881,7 +911,7 @@ mod tests {
     }
 
     fn battery(id: &str, level: u8) -> Battery {
-        Battery { id: id.into(), name: id.into(), kind: BatteryKind::Mouse, level }
+        Battery { id: id.into(), name: id.into(), kind: BatteryKind::Mouse, level, buds: None }
     }
 
     fn lows(state: &State) -> Vec<u8> {

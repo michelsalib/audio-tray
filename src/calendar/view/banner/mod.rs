@@ -34,7 +34,7 @@ use look::*;
 pub(super) use look::list_look;
 use motion::*;
 #[cfg(feature = "dev")]
-pub use sim::{preview, preview_click, preview_digest, simulate};
+pub use sim::{preview, preview_click, preview_close, preview_digest, simulate};
 #[cfg(feature = "dev")]
 use sim::SIM_HOLD;
 

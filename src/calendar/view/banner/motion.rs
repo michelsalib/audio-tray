@@ -28,13 +28,30 @@ pub(super) enum Motion {
 
 impl Motion {
     pub(super) fn length(self) -> Duration {
-        Duration::from_millis(match self {
+        slowed(Duration::from_millis(match self {
             Motion::Enter => 520,
             Motion::Slide => 180,
             Motion::ToBell { .. } => 380,
-        })
+        }))
     }
 }
+
+#[cfg(feature = "dev")]
+thread_local! {
+    /// Dev: how many times slower every motion runs (`--banner-close`), to watch it frame by frame.
+    pub(super) static SLOW: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
+/// Motion length `d`, slowed down in dev when asked.
+pub(super) fn slowed(d: Duration) -> Duration {
+    #[cfg(feature = "dev")]
+    return d * SLOW.with(std::cell::Cell::get);
+    #[cfg(not(feature = "dev"))]
+    d
+}
+
+/// How small a banner flying into the bell ends, of its size.
+const BELL_SHRINK_TO: f32 = 0.15;
 
 /// How long the others take to glide into the room a banner left (or out of a new one's way).
 pub(super) const GLIDE: Duration = Duration::from_millis(320);
@@ -90,13 +107,14 @@ pub(super) fn leave(b: &mut Banners, hwnd: HWND, exit: Exit) {
             const BELL_BELOW: f32 = 24.0;
             let ours = |p: &POINT| monitor(*p).1 == monitor(POINT { x: 0, y: 0 }).1;
             let bell = crate::tray::bell_point().filter(ours).map_or((b.work.right - b.px(BELL_IN), b.work.bottom + b.px(BELL_BELOW)), |p| (p.x, p.y));
+            // It lands above the taskbar, never over it: its centre ends where the card, at its
+            // last size, sits on the work area's foot below the bell. Its edges move steadily
+            // there (place and size both go linearly), so none meets the taskbar before the end.
+            let (w, h) = (b.px(s.scene.w * BELL_SHRINK_TO), b.px(s.scene.h * BELL_SHRINK_TO));
+            let bell = (bell.0.min(b.work.right - w / 2), bell.1.min(b.work.bottom - h / 2));
             Motion::ToBell { from, bell }
         }
     };
-    // Shrinking within a window of its full size: the blur behind would stay that size.
-    if matches!(motion, Motion::ToBell { .. }) {
-        unsafe { crate::layered::set_acrylic(hwnd, false) };
-    }
     // Going: the pointer passes through it to what is under it.
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TRANSPARENT};
@@ -163,7 +181,7 @@ pub(super) fn step_motion(b: &mut Banners, hwnd: HWND) {
         }
         Motion::ToBell { from, bell } => {
             let k = t * t;
-            let shrink = 1.0 - 0.85 * k;
+            let shrink = 1.0 - (1.0 - BELL_SHRINK_TO) * k;
             let centre = ((from.0 as f32 + (bell.0 - from.0) as f32 * k).round() as i32, (from.1 as f32 + (bell.1 - from.1) as f32 * k).round() as i32);
             b.render_zoomed(hwnd, shrink, centre, ((1.0 - k) * 255.0) as u8);
             if t >= 1.0 {
@@ -187,7 +205,7 @@ pub(super) fn advance_glide(s: &mut Shown) -> bool {
     let Some((since, from)) = s.glide else { return false };
     let since = since.unwrap_or_else(Instant::now);
     s.glide = Some((Some(since), from));
-    let t = (since.elapsed().as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
+    let t = (since.elapsed().as_secs_f32() / slowed(GLIDE).as_secs_f32()).min(1.0);
     let e = glide_ease(t);
     s.pos = ((from.0 as f32 + (s.at.0 - from.0) as f32 * e).round() as i32, (from.1 as f32 + (s.at.1 - from.1) as f32 * e).round() as i32);
     if t >= 1.0 {

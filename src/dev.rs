@@ -275,6 +275,7 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
                 other => anyhow::bail!("--own-toast battery|audio|meeting|focus|call|clear, not {other:?}"),
             }
         }
+        Some("--banner-close") => crate::calendar::preview_close(args.get(1).is_some_and(|a| a == "bell"), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10)),
         Some("--banner-sim") => {
             if !crate::calendar::simulate_banners() {
                 anyhow::bail!("the banner simulation failed");

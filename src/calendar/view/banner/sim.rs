@@ -27,6 +27,34 @@ pub fn preview(count: usize, seconds: u64) {
     crate::win::pump_for(Duration::from_secs(seconds));
 }
 
+/// Dev: a sample banner, then its close (dismissed, sliding away; or `bell`: its time out, into
+/// the bell), every motion `slow` times slower.
+#[cfg(feature = "dev")]
+pub fn preview_close(bell: bool, slow: u32) {
+    SLOW.with(|s| s.set(slow.max(1)));
+    let toast = Toast {
+        id: u32::MAX - 2000,
+        app: "Teams".into(),
+        aumid: "Sim.Close".into(),
+        title: "Camille Bernard".into(),
+        body: "Can you send me the slides before the sync?".into(),
+        at: crate::calendar::time::now(),
+        logo: None,
+        rich: Default::default(),
+    };
+    show(toast, Is::Listed, None, None);
+    let hwnd = with(|b| b.shown.last().map(|s| s.hwnd)).flatten();
+    // In, then held a moment so the close starts from rest.
+    crate::win::pump_for(Motion::Enter.length() + Duration::from_millis(1500));
+    if let Some(hwnd) = hwnd {
+        let motion = if bell { Motion::ToBell { from: (0, 0), bell: (0, 0) } } else { Motion::Slide };
+        println!("closing ({}), {} ms", if bell { "into the bell" } else { "sliding away" }, motion.length().as_millis());
+        with(|b| leave(b, hwnd, if bell { Exit::ToBell } else { Exit::Slide }));
+        crate::win::pump_for(motion.length() + Duration::from_millis(1000));
+    }
+    SLOW.with(|s| s.set(1));
+}
+
 /// Dev: Windows' list read (started, and waited for up to 8 s).
 #[cfg(feature = "dev")]
 pub(super) fn wait_for_list() {

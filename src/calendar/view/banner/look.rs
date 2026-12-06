@@ -335,10 +335,12 @@ impl Banners {
     }
 
     /// Draw banner `hwnd` `zoom` times its size (smaller as it flies into the bell), centred on
-    /// `centre`. Its frame keeps its full size (only what is drawn in it shrinks): its surface, its
-    /// decoded pictures and its window's bitmap stay as they are.
+    /// `centre`, within the work area. Its surface and decoded pictures keep their full size; its window shrinks with
+    /// the card, so the frame, the rounded corners and the blur Windows puts around it follow.
     pub(super) fn render_zoomed(&mut self, hwnd: HWND, zoom: f32, centre: (i32, i32), alpha: u8) {
-        self.paint(hwnd, zoom, |(w, h)| (centre.0 - w as i32 / 2, centre.1 - h as i32 / 2), alpha);
+        // Never over the taskbar: kept within the work area, it lands in its corner by the bell.
+        let work = self.work;
+        self.paint(hwnd, zoom, |(w, h)| ((centre.0 - w as i32 / 2).min(work.right - w as i32), (centre.1 - h as i32 / 2).min(work.bottom - h as i32)), alpha);
     }
 
     /// Draw banner `hwnd` whole, `zoom` times its size, and put its window at `at(size in pixels)`,
@@ -353,11 +355,25 @@ impl Banners {
             eprintln!("banners: could not draw ({e:#})");
             return;
         }
-        let at = at(size);
+        // Zoomed, only the middle the card fills is shown: the window is that size.
+        let zoom = zoom.clamp(0.01, 1.0);
+        let shown = if zoom < 1.0 { (((size.0 as f32 * zoom).round() as u32).clamp(1, size.0), ((size.1 as f32 * zoom).round() as u32).clamp(1, size.1)) } else { size };
+        let from = ((size.0 - shown.0) / 2, (size.1 - shown.1) / 2);
+        let at = at(shown);
         let pixels = &gfx.pixels;
-        canvas.present(hwnd, (size.0 as i32, size.1 as i32), at, alpha, |dst| {
-            let n = dst.len().min(pixels.len());
-            dst[..n].copy_from_slice(&pixels[..n]);
+        canvas.present(hwnd, (shown.0 as i32, shown.1 as i32), at, alpha, |dst| {
+            if shown == size {
+                let n = dst.len().min(pixels.len());
+                dst[..n].copy_from_slice(&pixels[..n]);
+                return;
+            }
+            let (row, out) = (size.0 as usize * 4, shown.0 as usize * 4);
+            for (y, line) in dst.chunks_exact_mut(out).enumerate().take(shown.1 as usize) {
+                let start = (from.1 as usize + y) * row + from.0 as usize * 4;
+                if let Some(src) = pixels.get(start..start + out) {
+                    line.copy_from_slice(src);
+                }
+            }
         });
     }
 

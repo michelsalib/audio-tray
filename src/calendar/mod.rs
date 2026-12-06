@@ -228,6 +228,12 @@ pub fn preview_click(id: u32, dry: bool) {
     view::banner::preview_click(id, dry);
 }
 
+/// Dev: a banner's close slowed down ([`view::banner::preview_close`]).
+#[cfg(feature = "dev")]
+pub fn preview_close(bell: bool, slow: u32) {
+    view::banner::preview_close(bell, slow);
+}
+
 /// Dev: banners of what is listed ([`view::banner::preview`]).
 #[cfg(feature = "dev")]
 pub fn preview_banners(count: usize, seconds: u64) {

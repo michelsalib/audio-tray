@@ -39,6 +39,8 @@ const SERVICES: [Service; 2] = [
 
 #[derive(Clone, Copy)]
 struct Service {
+    /// Named in the dev probe's output only.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
     name: &'static str,
     class: GUID,
     /// Asks for a battery; the answer's code is the next one.

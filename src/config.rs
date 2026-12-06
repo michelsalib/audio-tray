@@ -100,6 +100,28 @@ pub struct Calendar {
     pub world_clocks: bool,
     /// The calendar opens on the day view (its header's Day/Month switch, as last left).
     pub day_view: bool,
+    /// How Audio Tray's banners look.
+    pub banner_look: BannerLook,
+}
+
+/// How a banner's card looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerLook {
+    /// As Windows' notification centre draws one: a card over acrylic in Windows' frame, its
+    /// app's colour washed in from the left.
+    #[default]
+    Windows,
+    /// The glance's look: the whole card a solid block of its app's colour, no frame, its words
+    /// white or near black by that colour's lightness.
+    Solid,
+    /// Solid and frameless too, on its app's colour mixed deep into the theme's ground: full colour
+    /// only on its picture, its first button and its time line.
+    Deep,
+}
+
+impl BannerLook {
+    pub const ALL: [BannerLook; 3] = [BannerLook::Windows, BannerLook::Solid, BannerLook::Deep];
 }
 
 /// A middle click on the bell.
@@ -153,6 +175,7 @@ impl Default for Calendar {
             bell_middle_click: BellMiddleClick::DoNotDisturb,
             world_clocks: true,
             day_view: false,
+            banner_look: BannerLook::Windows,
         }
     }
 }
@@ -266,6 +289,18 @@ pub fn motion() -> Motion {
 /// Use `motion` from now on.
 pub fn set_motion(motion: Motion) {
     *MOTION.lock().unwrap_or_else(|e| e.into_inner()) = motion;
+}
+
+static BANNER_LOOK: std::sync::Mutex<BannerLook> = std::sync::Mutex::new(BannerLook::Windows);
+
+/// The banners' look in use (their windows read it as each one comes).
+pub fn banner_look() -> BannerLook {
+    *BANNER_LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Use `look` for the banners from now on.
+pub fn set_banner_look(look: BannerLook) {
+    *BANNER_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = look;
 }
 
 /// The battery levels of keyboards, mice, headsets and the like, and where they show.

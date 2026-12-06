@@ -22,7 +22,8 @@
 //!   --payloads [count]             the newest notifications in Windows' store, as their apps sent them
 //!   --click-notification <id> [dry]
 //!                                  a listed notification's banner clicked (dry: not launched)
-//!   --banners [count] [secs]       banners of what is listed
+//!   --banners [count] [secs]       banners of what is listed (any mode: look=windows|solid|deep)
+//!   --banner-shots [dir] [scale]   every banner, glance and the list in each look and theme, as PNGs
 //!   --banner-sim                   the banners' simulation, failing when a check does
 //!   --listening-preview            the "an app is listening" banner, for a few seconds
 //!   --glance-preview               the notices told by a glance (sound moved, battery low, focus)
@@ -66,6 +67,7 @@ use crate::{flyout, music, osd, taskbar, tray, update};
 /// Run a dev mode. `Ok(false)`: `args` names none, so `main` carries on.
 pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
     crate::config::set_motion(motion_from(args));
+    crate::config::set_banner_look(banner_look_from(args));
     match args.first().map(String::as_str) {
         Some("--flyout") => {
             // `update` fakes a staged update.
@@ -276,6 +278,7 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
             }
         }
         Some("--banner-close") => crate::calendar::preview_close(args.get(1).is_some_and(|a| a == "bell"), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10)),
+        Some("--banner-shots") => crate::calendar::banner_shots(std::path::Path::new(args.get(1).map_or("banner-shots", String::as_str)), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.0))?,
         Some("--banner-sim") => {
             if !crate::calendar::simulate_banners() {
                 anyhow::bail!("the banner simulation failed");
@@ -369,6 +372,12 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
 
 /// The saved motion, with the styles `args` name over it: `volume=` (the flyout's and the readout's
 /// sliders), `ring=` and `bar=` (the pill's) as `none`, `google` or `samsung`, and `colour=cover`.
+/// The banners' look: the config's, or `look=windows|solid|deep` among `args`.
+fn banner_look_from(args: &[String]) -> crate::config::BannerLook {
+    let named = args.iter().filter_map(|a| a.strip_prefix("look=")).find_map(|v| crate::config::BannerLook::ALL.into_iter().find(|l| format!("{l:?}").eq_ignore_ascii_case(v)));
+    named.unwrap_or_else(|| Config::load().calendar.banner_look)
+}
+
 fn motion_from(args: &[String]) -> crate::config::Motion {
     let mut motion = Config::load().motion;
     for (key, value) in args.iter().filter_map(|a| a.split_once('=')) {

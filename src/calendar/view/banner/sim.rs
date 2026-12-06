@@ -357,3 +357,175 @@ pub fn preview_click(id: u32, dry: bool) {
     rich::open(&toast);
     std::thread::sleep(Duration::from_secs(4));
 }
+
+/// Dev: every kind of banner, glance and the panel's list drawn off screen in each look, in the
+/// dark and light themes, saved as PNG files in `dir` (`<theme>-<look>-<what>.png`, at `scale`).
+/// Nothing shows: no window, no screen read.
+#[cfg(feature = "dev")]
+pub fn shots(dir: &std::path::Path, scale: f32) -> anyhow::Result<()> {
+    use anyhow::Context;
+    std::fs::create_dir_all(dir)?;
+    let mut gfx = Gfx::new()?;
+    for theme in ["dark", "light"] {
+        std::env::set_var("AUDIO_TRAY_THEME", theme);
+        crate::theme::refresh_mode();
+        let light = theme == "light";
+        let palette = Palette::current();
+        for look in BannerLook::ALL {
+            let name = format!("{look:?}").to_lowercase();
+            let mut shots: Vec<(&str, Scene)> = sample_banners(look, light).into_iter().map(|(what, b)| (what, scene::banner(&b))).collect();
+            shots.extend(sample_glances(look, light).into_iter().map(|(what, g)| (what, scene::glance(&g))));
+            shots.push(("list", sample_list(look, light)));
+            for (what, scene) in shots {
+                let size = (((scene.w * scale).round() as u32).max(1), ((scene.h * scale).round() as u32).max(1));
+                gfx.frame_zoomed(size, scale, 1.0, None, |pen, area| draw(pen, &scene, &palette, area))?;
+                let png = crate::image::png_from_pbgra(&gfx.pixels, size.0, size.1)?;
+                let path = dir.join(format!("{theme}-{name}-{what}.png"));
+                std::fs::write(&path, png).with_context(|| format!("write {}", path.display()))?;
+            }
+        }
+    }
+    println!("banners: shots in {}", dir.display());
+    Ok(())
+}
+
+/// A notification as the scene draws it, from its words, buttons and picture.
+#[cfg(feature = "dev")]
+fn sample_toast(title: &str, body: &str, buttons: &[&str], art: Art, tint: [u8; 3]) -> scene::Toast {
+    scene::Toast {
+        index: 0,
+        title: title.into(),
+        when: "now".into(),
+        body: body.into(),
+        avatar: None,
+        picture: None,
+        buttons: buttons.iter().map(|b| b.to_string()).collect(),
+        reply: None,
+        menu: Vec::new(),
+        draft: None,
+        menu_open: false,
+        collapse: 1.0,
+        quick: Vec::new(),
+        sent: None,
+        call: false,
+        art,
+        tint: Some(tint),
+    }
+}
+
+/// Every kind of banner: a chat (reply and reactions), a conversation, an app's buttons, a call,
+/// and Audio Tray's own (a battery low and lowish, the sound moved, a meeting, focus done, the
+/// digest), as [`scene_at`] makes them, at rest, half their time left.
+#[cfg(feature = "dev")]
+fn sample_banners(look: BannerLook, light: bool) -> Vec<(&'static str, scene::Banner)> {
+    const WHATSAPP: [u8; 3] = [0x25, 0xD3, 0x66];
+    const TEAMS: [u8; 3] = [0x5B, 0x5F, 0xC7];
+    const OUTLOOK: [u8; 3] = [0x0F, 0x6C, 0xBD];
+    let banner = |app: &str, toast: scene::Toast, left: Option<f32>| scene::Banner {
+        app: app.into(),
+        logo: None,
+        when: "now".into(),
+        tint: toast.tint,
+        // As [`scene_at`]: its time on its app's line only.
+        toast: scene::Toast { when: String::new(), ..toast },
+        hover: None,
+        pressed: None,
+        left,
+        paused: false,
+        more: 0,
+        more_pop: 1.0,
+        pulse: None,
+        confetti: Vec::new(),
+        caret: false,
+        look,
+        light,
+    };
+    let mut chat = sample_toast("Pierre", "On se retrouve à 19h devant le cinéma ?", &[], Art::None, WHATSAPP);
+    chat.reply = Some("Type a reply".into());
+    chat.quick = QUICK.iter().map(|q| q.to_string()).collect();
+    let faces = vec![Face::Initials("CB".into(), [0x0F, 0x76, 0x6E]), Face::Initials("PM".into(), [0xC2, 0x41, 0x0C]), Face::Initials("LD".into(), [0x7C, 0x3A, 0xED])];
+    let mut thread = sample_toast("Camille Bernard", "Can you send me the slides before the sync?", &[], Art::Faces(faces), TEAMS);
+    thread.reply = Some("Type a reply".into());
+    let mut conversation = banner("Microsoft Teams", thread, Some(0.6));
+    conversation.more = 2;
+    let mut call = sample_toast("Claire Martin", "Incoming video call", &["Accept", "Decline"], phone(Some(TEAMS)), TEAMS);
+    call.call = true;
+    let mut ringing = banner("Microsoft Teams", call, None);
+    ringing.pulse = Some(0.35);
+    let own = |own: Own, title: &str, body: &str, buttons: &[&str]| {
+        let (art, tint) = own_look(own);
+        banner("Audio Tray", sample_toast(title, body, buttons, art, tint.unwrap_or_else(accent)), Some(0.5))
+    };
+    vec![
+        ("chat", banner("WhatsApp", chat, Some(0.7))),
+        ("conversation", conversation),
+        ("buttons", banner("Outlook", sample_toast("Weekly sync moved", "Thursday 14:00 – 14:30, Room Lyon", &["Accept", "Tentative", "Decline"], Art::None, OUTLOOK), Some(0.4))),
+        ("call", ringing),
+        ("battery-low", own(Own::Battery(12), "WH-1000XM5 battery low", "12% left, about an hour of listening", &[])),
+        ("battery", own(Own::Battery(20), "MX Master 3S battery", "20% left", &["Battery settings"])),
+        ("sound-moved", own(Own::Audio, "Sound moved to Headphones", "WH-1000XM5 connected", &["Undo"])),
+        ("meeting", own(Own::Meeting(0), "Design review", "Starts in 5 min", &["Join"])),
+        ("focus", own(Own::Focus, "Focus session done", "25 minutes. Time for a break", &[])),
+        ("digest", {
+            let mut d = banner("Audio Tray", sample_toast("While you were busy", "4 notifications from Teams, WhatsApp and Outlook", &["Show them"], Art::Glyph { glyph: GLYPH_DIGEST, rgb: accent() }, accent()), None);
+            d.tint = Some(accent());
+            d
+        }),
+    ]
+}
+
+/// Every kind of glance: a keyboard layout, a song, an app listening, a notice of Audio Tray's.
+#[cfg(feature = "dev")]
+fn sample_glances(look: BannerLook, light: bool) -> Vec<(&'static str, scene::Glance<'static>)> {
+    let glance = |glyph: char, title: &'static str, body: &'static str, tint: Option<[u8; 3]>, closable: bool| scene::Glance {
+        glyph,
+        cover: None,
+        title,
+        body,
+        left: 0.6,
+        hover: None,
+        tint,
+        closable,
+        look,
+        light,
+        accent: accent(),
+    };
+    vec![
+        ("glance-keyboard", glance(GLYPH_KEYBOARD, "Français (AZERTY)", "Logitech MX Keys", None, false)),
+        ("glance-song", glance(GLYPH_SONG, "Midnight City", "M83 · Spotify", None, true)),
+        ("glance-listening", glance(GLYPH_MIC, "Teams is listening", "Click to mute the microphone", Some(RED), true)),
+        ("glance-notice", glance(crate::icons::glyph::battery(12), "Headphones at 12%", "WH-1000XM5", Some(RED), true)),
+    ]
+}
+
+/// The bell's panel listing three apps' notifications, as [`list_look`] colours them.
+#[cfg(feature = "dev")]
+fn sample_list(look: BannerLook, light: bool) -> Scene {
+    let toast = |i: usize, title: &str, body: &str, buttons: &[&str], art: Art, tint: [u8; 3]| scene::Toast { index: i, ..sample_toast(title, body, buttons, art, tint) };
+    let (battery, amber) = own_look(Own::Battery(18));
+    let groups = vec![
+        scene::Group {
+            name: "WhatsApp".into(),
+            logo: None,
+            toasts: vec![
+                toast(0, "Pierre", "On se retrouve à 19h devant le cinéma ?", &[], Art::None, [0x25, 0xD3, 0x66]),
+                toast(1, "Famille", "Maman: les photos sont en ligne", &[], Art::None, [0x25, 0xD3, 0x66]),
+            ],
+            when: "2 min ago".into(),
+        },
+        scene::Group {
+            name: "Outlook".into(),
+            logo: None,
+            toasts: vec![toast(2, "Weekly sync moved", "Thursday 14:00 – 14:30, Room Lyon", &["Accept", "Decline"], Art::None, [0x0F, 0x6C, 0xBD])],
+            when: "10:42".into(),
+        },
+        scene::Group {
+            name: "Audio Tray".into(),
+            logo: None,
+            toasts: vec![toast(3, "MX Master 3S battery", "18% left", &[], battery, amber.unwrap_or_else(accent))],
+            when: "09:15".into(),
+        },
+    ];
+    let input = scene::Input { panel: scene::Panel::Notifications, room: 900.0, groups, unread: 4, light, look, ..super::super::empty_input() };
+    scene::build(&input)
+}

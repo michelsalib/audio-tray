@@ -146,3 +146,23 @@ fn dwm_accent_rgb() -> [u8; 3] {
         None => [0x60, 0xCD, 0xFF], // fallback Win11 accent
     }
 }
+
+/// Words that read on `rgb` (a banner's or a glance's solid ground): near black on a light colour,
+/// else white. Light: its relative luminance (sRGB, WCAG's) well past the point where both contrast
+/// alike (0.18), so the alert's red keeps white words while a battery's amber and focus's green
+/// get dark ones.
+pub(crate) fn words_on([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let linear = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let light = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) > 0.3;
+    if light { [0x1B; 3] } else { [0xFF; 3] }
+}
+
+/// `rgb` mixed deep into the theme's ground (`light_theme`): the banners' deep tint, a dark card
+/// of its colour (a pale one in the light theme).
+pub(crate) fn deep_tint(rgb: [u8; 3], light_theme: bool) -> [u8; 3] {
+    let (base, share) = if light_theme { (0xF3, 0.18) } else { (0x20, 0.24) };
+    rgb.map(|c| (c as f32 * share + base as f32 * (1.0 - share)).round() as u8)
+}

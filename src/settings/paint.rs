@@ -918,6 +918,7 @@ fn picture_of(pen: &Pen, s: &Scene, picture: layout::Picture, r: R, a: f32) {
         Picture::Bell(click) => bell_picture(pen, s, click, r, a),
         Picture::PlayerButton(style) => player_picture(pen, s, style, r, a),
         Picture::BatteryIcon(style) => battery_icon_picture(pen, s, style, r, a),
+        Picture::Banner(look) => banner_picture(pen, look, r, a),
         Picture::Ring(style) => {
             let radius = (r.w.min(r.h) / 2.0 - 10.0).max(10.0);
             ring_picture(pen, s, style, (r.x + r.w / 2.0, r.y + r.h / 2.0), radius, a);
@@ -936,6 +937,58 @@ fn picture_of(pen: &Pen, s: &Scene, picture: layout::Picture, r: R, a: f32) {
             }
         }
     }
+}
+
+/// A banner and a glance in `look`, small, on a piece of desktop: Windows' acrylic card with its
+/// colour washed in, or solid blocks (the app's colour, or that colour deep).
+fn banner_picture(pen: &Pen, look: crate::config::BannerLook, r: R, a: f32) {
+    use crate::config::BannerLook;
+    use crate::theme::{deep_tint, words_on};
+    /// A chat app's colour, and a glance's (the accent stands in for it on the glance).
+    const APP: [u8; 3] = [0x5B, 0x5F, 0xC7];
+    let light = crate::theme::light();
+    pen.fill(r, 6.0, SCREEN.alpha(a));
+    pen.clip(r);
+    let w = (r.w - 24.0).min(150.0);
+    let card = R::new(r.x + (r.w - w) / 2.0, r.y + 10.0, w, 54.0);
+    let glance = R::new(card.right() - 96.0, card.bottom() + 8.0, 96.0, 24.0);
+    let accent = crate::flyout::theme::accent_rgb();
+    // Each block's ground, its words, its disc and its button's fill; and its corners.
+    let paint = |block: R, colour: [u8; 3], round: f32, button: Option<R>| {
+        let (ground, words, disc, key) = match look {
+            BannerLook::Solid => (Color::rgb(colour), words_on(colour), Color::rgb(words_on(colour)).alpha(0.2), Color::rgb(words_on(colour))),
+            BannerLook::Deep => {
+                let ground = deep_tint(colour, light);
+                (Color::rgb(ground), words_on(ground), Color::rgb(colour), Color::rgb(colour))
+            }
+            BannerLook::Windows => {
+                let (bg, words) = if light { (0xEEEEEE, [0x1B; 3]) } else { (0x2C2C2C, [0xFF; 3]) };
+                (Color::hex(bg, 1.0), words, Color::rgb(colour), Color::rgb(words).alpha(0.08))
+            }
+        };
+        let round = if look == BannerLook::Windows { 4.0 } else { round };
+        pen.fill(block, round, ground.alpha(a));
+        if look == BannerLook::Windows {
+            // Its app's colour washed in from the left, in Windows' hairline frame.
+            pen.fill(R::new(block.x, block.y, block.w * 0.35, block.h), round, Color::rgb(colour).alpha(0.22 * a));
+            pen.stroke(block, round, 1.0, Color::rgb(words).alpha(0.1 * a));
+        }
+        let d = (block.h - 12.0).min(18.0);
+        pen.circle(block.x + 6.0 + d / 2.0, block.y + 6.0 + d / 2.0, d / 2.0, disc.alpha(a));
+        let tx = block.x + 12.0 + d;
+        let ink = Color::rgb(words);
+        pen.fill(R::new(tx, block.y + 7.0, (block.right() - tx - 10.0) * 0.6, 4.0), 2.0, ink.alpha(0.85 * a));
+        pen.fill(R::new(tx, block.y + 15.0, (block.right() - tx - 10.0) * 0.9, 3.0), 1.5, ink.alpha(0.5 * a));
+        if let Some(b) = button {
+            pen.fill(b, b.h / 2.0, key.alpha(a));
+            if look == BannerLook::Windows {
+                pen.stroke(b, b.h / 2.0, 1.0, ink.alpha(0.3 * a));
+            }
+        }
+    };
+    paint(card, APP, 10.0, Some(R::new(card.x + 30.0, card.bottom() - 18.0, 34.0, 11.0)));
+    paint(glance, accent, glance.h / 2.0, None);
+    pen.unclip();
 }
 
 /// The tray's own battery icon in `style`, drawn by the icon's own code for three devices and

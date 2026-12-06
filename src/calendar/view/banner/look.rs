@@ -173,7 +173,7 @@ pub(super) fn scene_at(s: &Shown, left: Option<f32>) -> Scene {
     };
     if let Some((glyph, tint, closable)) = glance {
         let cover = t.rich.avatar.as_ref().filter(|_| s.is == Is::Song).map(|p| (p.key.clone(), p.bytes.clone()));
-        return scene::glance(&scene::Glance { glyph, cover, title: &t.title, body: &t.body, left: left.unwrap_or(0.0), hover: s.hover, tint, closable });
+        return scene::glance(&scene::Glance { glyph, cover, title: &t.title, body: &t.body, left: left.unwrap_or(0.0), hover: s.hover, tint, closable, look: s.look, light: crate::theme::light(), accent: accent() });
     }
     // Windows' animation effects off: every picture at rest from the start (the battery at its
     // level, the speaker's bars still, no confetti, no rings, no pop).
@@ -247,6 +247,8 @@ pub(super) fn scene_at(s: &Shown, left: Option<f32>) -> Scene {
             body,
             // A banner has no room for a menu: the list has it.
             menu: Vec::new(),
+            // Its time is on its app's line, once.
+            when: String::new(),
             draft: s.draft.clone(),
             quick: if t.rich.reply.is_some() && !call { QUICK.iter().map(|q| q.to_string()).collect() } else { Vec::new() },
             sent: s.sent.clone(),
@@ -255,7 +257,8 @@ pub(super) fn scene_at(s: &Shown, left: Option<f32>) -> Scene {
         },
         hover: s.hover,
         pressed: s.pressed,
-        tint,
+        // A solid card needs a colour: the accent's without one of its app's.
+        tint: if s.look == BannerLook::Windows { tint } else { tint.or(Some(accent())) },
         left,
         // Held by the pointer: its time line stops, brighter.
         paused: s.held_since.is_some(),
@@ -264,6 +267,8 @@ pub(super) fn scene_at(s: &Shown, left: Option<f32>) -> Scene {
         pulse,
         confetti,
         caret: editor::caret_shown(),
+        look: s.look,
+        light: crate::theme::light(),
     })
 }
 

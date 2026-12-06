@@ -222,6 +222,13 @@ pub fn preview_digest(seconds: u64) {
     view::banner::preview_digest(seconds);
 }
 
+/// Dev: every banner, glance and the list in each look, drawn to PNG files
+/// ([`view::banner::shots`]).
+#[cfg(feature = "dev")]
+pub fn banner_shots(dir: &std::path::Path, scale: f32) -> anyhow::Result<()> {
+    view::banner::shots(dir, scale)
+}
+
 /// Dev: a listed notification's banner clicked ([`view::banner::preview_click`]).
 #[cfg(feature = "dev")]
 pub fn preview_click(id: u32, dry: bool) {

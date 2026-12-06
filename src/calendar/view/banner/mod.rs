@@ -34,7 +34,7 @@ use look::*;
 pub(super) use look::list_look;
 use motion::*;
 #[cfg(feature = "dev")]
-pub use sim::{preview, preview_click, preview_close, preview_digest, simulate};
+pub use sim::{preview, preview_click, preview_close, preview_digest, shots, simulate};
 #[cfg(feature = "dev")]
 use sim::SIM_HOLD;
 
@@ -53,7 +53,7 @@ use super::scene::{self, Art, Face, Hit, Scene};
 use super::{arrived as when_words, client_xy, cursor, draw, drafts, edge_of, editor, monitor, track_leave, Edge, MARGIN, WM_MOUSELEAVE};
 use crate::calendar::notifications::{self, Toast};
 use crate::calendar::rich::{self, Kind};
-use crate::config::Config;
+use crate::config::{BannerLook, Config};
 
 const CLASS: PCWSTR = w!("AudioTrayBanner");
 /// Banners shown at once, at most: a fourth sends the oldest to the list.
@@ -183,6 +183,9 @@ struct Shown {
     more_at: Option<Instant>,
     /// Its app's colour.
     tint: Option<[u8; 3]>,
+    /// Its look, as it came (its window has Windows' frame or not: a change in Settings is for the
+    /// next ones).
+    look: BannerLook,
     /// Drawn with its time line full and empty, for a frame that only moves the line: composed
     /// from the two (a few rows copied), not drawn again. Gone when anything else changes.
     line: Option<Line>,
@@ -651,8 +654,10 @@ fn show(toast: Toast, is: Is, life: Option<Duration>, chime_at: Option<Instant>)
             return;
         }
     };
-    // A notification's card over Windows' acrylic; a glance draws its own pill, solid.
-    if !matches!(is, Is::Glance | Is::Listening | Is::Song | Is::Notice(_)) {
+    // Windows' look: its card (a glance's too) over Windows' acrylic, in Windows' frame. The
+    // glance's look draws its own solid card, frameless.
+    let look = crate::config::banner_look();
+    if look == BannerLook::Windows {
         unsafe { crate::layered::style_panel(hwnd, crate::layered::CORNER_ROUND) };
     }
     // Over the oldest's room, a fourth sends it to the list: the oldest that would go anyway, never
@@ -699,6 +704,7 @@ fn show(toast: Toast, is: Is, life: Option<Duration>, chime_at: Option<Instant>)
             more: 0,
             more_at: None,
             tint,
+            look,
             line: None,
             // Built just below, once it is whole.
             scene: Scene::default(),

@@ -27,9 +27,18 @@ pub(super) fn notification(ink: &mut Layout, r: R, toast: &Toast) {
         ink.places.push((i, r));
     }
     let lit = ink.hover.and_then(toast_of) == Some(i) || ink.focus.and_then(toast_of) == Some(i) || toast.draft.is_some();
+    // In the list, with a banner look of the glance's: a solid card of its own colour, its words
+    // and buttons made to read on it (a banner's card is that ground already).
+    let outer = ink.on;
+    let listed = if outer.is_none() { ground(ink.look.0, toast.tint.unwrap_or(PURPLE), ink.look.1) } else { None };
+    if let Some((rgb, on)) = listed {
+        ink.draw(r, Draw::Rect { fill: Fill::Rgb(rgb), radius: LISTED_RADIUS });
+        ink.on = Some(on);
+    }
     let fill = if ink.pressed == Some(Hit::Toast(i)) && ink.lit(Hit::Toast(i)) { Fill::Pressed } else if lit { Fill::Hover } else { Fill::Raised };
-    ink.draw(r, Draw::Rect { fill, radius: 6.0 });
-    if let Some(rgb) = toast.tint {
+    let radius = if listed.is_some() { LISTED_RADIUS } else { 6.0 };
+    ink.draw(r, Draw::Rect { fill, radius });
+    if let Some(rgb) = toast.tint.filter(|_| ink.on.is_none()) {
         // Its app's colour, from the left edge: the list as colourful as the banners.
         ink.draw(r, Draw::Wash { rgb, alpha: 64, reach: 0.55, radius: 6.0 });
     }
@@ -109,7 +118,7 @@ pub(super) fn notification(ink: &mut Layout, r: R, toast: &Toast) {
                     }
                 }
                 let buttons = toast.buttons.len();
-                for (label, hit) in pills {
+                for (n, (label, hit)) in pills.into_iter().enumerate() {
                     // What room is left, before sizing: a clamp with less than its minimum panics.
                     let room = end - bx;
                     if room < 32.0 {
@@ -118,9 +127,17 @@ pub(super) fn notification(ink: &mut Layout, r: R, toast: &Toast) {
                     if matches!(hit, Hit::Quick(..)) {
                         // A reaction: a small round button, the emoji in its colours.
                         let q = R::new(bx, row.y + 2.0, (row.h - 4.0).min(room), row.h - 4.0);
-                        let fill = ink.surface(hit, Fill::Raised);
-                        ink.draw(q, Draw::Rect { fill, radius: q.h / 2.0 });
-                        ink.draw(q, Draw::Outline { ink: Ink::Text3, radius: q.h / 2.0 });
+                        match ink.on {
+                            Some(on) => {
+                                let fill = on.wash(ink.lit(hit), ink.pressed == Some(hit) && ink.lit(hit));
+                                ink.draw(q, Draw::Rect { fill, radius: q.h / 2.0 });
+                            }
+                            None => {
+                                let fill = ink.surface(hit, Fill::Raised);
+                                ink.draw(q, Draw::Rect { fill, radius: q.h / 2.0 });
+                                ink.draw(q, Draw::Outline { ink: Ink::Text3, radius: q.h / 2.0 });
+                            }
+                        }
                         ink.text(q, label, Font::Body, Ink::Text, Align::Center);
                         ink.hit(q, hit);
                         bx += q.w + 6.0;
@@ -134,6 +151,9 @@ pub(super) fn notification(ink: &mut Layout, r: R, toast: &Toast) {
                         Hit::Action(_, n) if toast.call && buttons >= 2 && n + 1 == buttons => Some((RED, [0xFF, 0xFF, 0xFF])),
                         _ => None,
                     };
+                    // On a solid ground, its first button stands out in the key colour, as a glance's
+                    // ground does.
+                    let call = call.or_else(|| ink.on.filter(|_| n == 0).map(|on| (on.key, on.key_words)));
                     match call {
                         Some((ground, text)) => {
                             let lift = if ink.lit(hit) { 230 } else { 255 };
@@ -162,6 +182,7 @@ pub(super) fn notification(ink: &mut Layout, r: R, toast: &Toast) {
             y += MENU_ROW_H;
         }
     }
+    ink.on = outer;
 }
 
 /// How many are waiting in all, in an outlined chip at `(x, y)`, as wide as its number (99+ at

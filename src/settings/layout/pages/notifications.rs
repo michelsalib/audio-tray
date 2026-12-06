@@ -1,10 +1,14 @@
 //! The Notifications page (the bell's panel).
 
+use crate::config::BannerLook;
 use crate::lang::tr;
 
 use super::super::choice::FOCUS_LENGTHS;
-use super::super::column::{Column, Control, Gate, RowButton};
-use super::super::{plain, Button, Choice, Model, Page, Toggle, Tone};
+use super::super::column::{choice_tiles, Column, Control, Gate, RowButton};
+use super::super::{plain, Button, Choice, Model, Page, Picture, Toggle, Tone};
+
+/// A look's picture tile's height.
+const LOOK_TILE_H: f32 = 150.0;
 use super::{bell_title, note, off_label, open_label};
 
 /// The Notifications page (the bell's panel): whether the bell opens Audio Tray's, whether Windows
@@ -29,6 +33,16 @@ pub(in crate::settings::layout) fn notifications(col: &mut Column, model: &Model
     }
     col.end_group(body);
     note(col, tr("With a screen reader, Windows keeps its own banners: they are the ones it reads aloud", "Avec un lecteur d’écran, Windows garde ses bannières : ce sont elles qu’il lit à voix haute"));
+
+    // How they look: banners, glances (a layout switched, a song) and the panel's list alike.
+    let looks = [
+        (BannerLook::Windows, "Windows", tr("Acrylic cards, as Windows draws them", "Cartes en acrylique, comme Windows")),
+        (BannerLook::Solid, tr("Solid", "Pleine"), tr("Each one in its app's colour", "Chacune dans la couleur de son application")),
+        (BannerLook::Deep, tr("Deep", "Profonde"), tr("A dark tint; colour on its buttons", "Une teinte sombre ; la couleur sur ses boutons")),
+    ];
+    let looks = choice_tiles(&looks, &BannerLook::ALL, c.banner_look, Picture::Banner, Choice::BannerLook);
+    let lead = (tr("Look", "Apparence"), tr("Banners, quick notices and the list", "Bannières, notices rapides et liste"));
+    col.tiles(Some(lead), &looks, off, LOOK_TILE_H);
 
     // Audio Tray's own banners, whatever the bell (never on the pill: it is about what plays).
     col.section(tr("Audio banners", "Bannières audio"));

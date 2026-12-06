@@ -408,6 +408,8 @@ pub(super) enum Picture {
     PlayerButton(TileStyle),
     /// How Audio Tray's own battery icon draws the devices.
     BatteryIcon(crate::config::BatteryIconStyle),
+    /// How banners, glances and the listed notifications look.
+    Banner(crate::config::BannerLook),
 }
 
 #[derive(Clone, PartialEq, Debug)]

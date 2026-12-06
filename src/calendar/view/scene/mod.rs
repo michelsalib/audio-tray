@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+pub use crate::config::BannerLook;
+
 use super::paint::{Align, Font};
 use super::words::words;
 
@@ -490,6 +492,8 @@ pub struct Input {
     pub show_tip: Option<(f32, f32)>,
     /// The card is drawn light (its levels' colours follow).
     pub light: bool,
+    /// How the notifications listed look: as Windows', or solid as the banners can be.
+    pub look: BannerLook,
     /// The batteries' card: this PC's (none on a desktop), then each device's, lowest first.
     pub pc: Option<PcBattery>,
     pub devices: Vec<DeviceBattery>,
@@ -558,6 +562,52 @@ struct Layout {
     /// out of sight takes no clicks (and none over the header above it).
     /// Nested (the reply box clips inside the list): each entry is already cut to the one under it.
     clips: Vec<R>,
+    /// Drawn on a solid ground of a banner's own colour (the glance's look): the palette's words
+    /// and surfaces turned to ones that read on it.
+    on: Option<On>,
+    /// How the notifications listed look (Settings' banner look), and whether the theme is light.
+    look: (BannerLook, bool),
+}
+
+/// A solid ground's words and washes (a banner in the glance's look), in place of the palette's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct On {
+    /// Its words: white, or near black on a light ground.
+    pub words: [u8; 3],
+    /// What its first button is filled with, and that button's words.
+    pub key: [u8; 3],
+    pub key_words: [u8; 3],
+    /// Its pictures (a battery, a speaker, a glyph's disc) in its words, not their own colour: the
+    /// ground is that colour already.
+    pub plain_art: bool,
+}
+
+impl On {
+    /// The palette's ink on this ground.
+    fn ink(&self, ink: Ink) -> Ink {
+        match ink {
+            Ink::Text | Ink::Accent => Ink::Rgba(self.words, 255),
+            Ink::Text2 => Ink::Rgba(self.words, 210),
+            Ink::Text3 => Ink::Rgba(self.words, 150),
+            other => other,
+        }
+    }
+
+    /// The palette's surface on this ground: none at rest (the ground is the card), washes of its
+    /// words under the pointer.
+    fn fill(&self, fill: Fill) -> Fill {
+        match fill {
+            Fill::Raised => Fill::Rgba(self.words, 0),
+            Fill::Hover => Fill::Rgba(self.words, 22),
+            Fill::Pressed => Fill::Rgba(self.words, 38),
+            other => other,
+        }
+    }
+
+    /// A button's wash on this ground: at rest, under the pointer, pressed.
+    pub(super) fn wash(&self, lit: bool, pressed: bool) -> Fill {
+        Fill::Rgba(self.words, if pressed { 56 } else if lit { 44 } else { 30 })
+    }
 }
 
 /// Where `a` and `b` overlap, if they do.
@@ -569,7 +619,7 @@ fn overlap(a: R, b: R) -> Option<R> {
 
 impl Layout {
     fn new(hover: Option<Hit>, pressed: Option<Hit>, focus: Option<Hit>, caret: bool) -> Self {
-        Layout { items: Vec::new(), hits: Vec::new(), hover, pressed, focus, caret, places: Vec::new(), inert: false, order: Vec::new(), clips: Vec::new() }
+        Layout { items: Vec::new(), hits: Vec::new(), hover, pressed, focus, caret, places: Vec::new(), inert: false, order: Vec::new(), clips: Vec::new(), on: None, look: (BannerLook::Windows, false) }
     }
 
     /// The scene laid out, its frame the card `main` (from the origin); no list scrolls in it.
@@ -594,6 +644,15 @@ impl Layout {
             _ if self.clips.last().is_some_and(|&c| overlap(r, c).is_none()) => return,
             _ => {}
         }
+        // On a solid ground, the palette's words and surfaces turned to ones that read on it.
+        let d = match (self.on, d) {
+            (Some(on), Draw::Rect { fill, radius }) => Draw::Rect { fill: on.fill(fill), radius },
+            (Some(on), Draw::Outline { ink, radius }) => Draw::Outline { ink: on.ink(ink), radius },
+            (Some(on), Draw::Text { text, font, ink, align }) => Draw::Text { text, font, ink: on.ink(ink), align },
+            (Some(on), Draw::Glyph { glyph, font, ink }) => Draw::Glyph { glyph, font, ink: on.ink(ink) },
+            (Some(on), Draw::Icon { icon, ink }) => Draw::Icon { icon, ink: on.ink(ink) },
+            (_, d) => d,
+        };
         self.items.push((r, d));
     }
 
@@ -672,6 +731,14 @@ impl Layout {
 
     /// A pill with a label; `on` fills it with the accent.
     fn pill(&mut self, r: R, label: &str, hit: Hit, on: bool) {
+        if let Some(ground) = self.on.filter(|_| !on) {
+            // On a solid ground: a wash, no outline.
+            let fill = ground.wash(self.lit(hit), self.pressed == Some(hit) && self.lit(hit));
+            self.draw(r, Draw::Rect { fill, radius: r.h / 2.0 });
+            self.text(r, label, Font::CaptionStrong, Ink::Text, Align::Center);
+            self.hit(r, hit);
+            return;
+        }
         let fill = if on { self.accent(hit) } else { self.surface(hit, Fill::Raised) };
         self.draw(r, Draw::Rect { fill, radius: r.h / 2.0 });
         if !on {
@@ -708,6 +775,7 @@ pub fn natural_height(input: &Input) -> f32 {
 
 pub fn build(input: &Input) -> Scene {
     let mut ink = Layout::new(input.hover, input.pressed, input.focus, input.caret);
+    ink.look = (input.look, input.light);
     let mut center_view = None;
     let mut list_view = None;
     let main = match input.panel {
@@ -916,6 +984,7 @@ mod tests {
             pc: None,
             devices: Vec::new(),
             light: false,
+            look: BannerLook::Windows,
             caret: false,
         }
     }

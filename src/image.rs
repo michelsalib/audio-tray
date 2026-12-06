@@ -104,6 +104,17 @@ pub fn file_thumbnail_png(path: &std::path::Path, px: u32) -> Result<Vec<u8>> {
     }
 }
 
+/// Dev: `w`×`h` premultiplied BGRA pixels (a drawn frame) as PNG bytes.
+#[cfg(feature = "dev")]
+pub fn png_from_pbgra(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppPBGRA;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).context("WIC factory")?;
+        let bitmap = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, pixels)?;
+        encode_png(&wic, &bitmap)
+    }
+}
+
 /// `bitmap` as PNG bytes.
 fn encode_png(wic: &IWICImagingFactory, bitmap: &windows::Win32::Graphics::Imaging::IWICBitmap) -> Result<Vec<u8>> {
     use windows::Win32::Graphics::Imaging::{GUID_ContainerFormatPng, WICBitmapEncoderNoCache};

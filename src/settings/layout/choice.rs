@@ -2,7 +2,7 @@
 //! option `i` sets. The pages read which option is selected from the same arrays the window sets
 //! from ([`Choice::apply`]), so an order is written once.
 
-use crate::config::{Batteries, BatteryIconStyle, BellMiddleClick, CalendarLayout, Config, MiddleClick, MotionStyle, PillSize, TileStyle, WaveColour};
+use crate::config::{BannerLook, Batteries, BatteryIconStyle, BellMiddleClick, CalendarLayout, Config, MiddleClick, MotionStyle, PillSize, TileStyle, WaveColour};
 
 /// A segmented choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,6 +41,8 @@ pub(in crate::settings) enum Choice {
     Reminder,
     /// [`FOCUS_LENGTHS`].
     FocusLength,
+    /// How banners, glances and the listed notifications look: [`BannerLook::ALL`].
+    BannerLook,
 }
 
 /// What the music player's taskbar button shows, in its tiles' order.
@@ -102,6 +104,7 @@ impl Choice {
             Choice::WeekStart => c.calendar.first_weekday = pick(&WEEK_STARTS, i),
             Choice::Reminder => c.calendar.remind_minutes = pick(&REMINDERS, i),
             Choice::FocusLength => c.calendar.focus_minutes = pick(&FOCUS_LENGTHS, i),
+            Choice::BannerLook => c.calendar.banner_look = pick(&BannerLook::ALL, i),
         }
     }
 }

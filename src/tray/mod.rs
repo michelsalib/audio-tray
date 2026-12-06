@@ -206,6 +206,7 @@ fn with_tray<R>(f: impl FnOnce(&mut Tray) -> R) -> Option<R> {
 pub fn run(backend: WasapiBackend, settings: bool) -> Result<()> {
     let mut config = Config::load();
     crate::config::set_motion(config.motion);
+    crate::config::set_banner_look(config.calendar.banner_look);
     // The pill where it was put on the screens plugged in now; a config from before places were
     // remembered keeps its place for them.
     let displays = crate::win::displays();
@@ -733,6 +734,7 @@ impl Tray {
             crate::integrations::reconfigure(&before, c);
         }
         crate::pill::configure(&c.pill);
+        crate::config::set_banner_look(c.calendar.banner_look);
         if before.motion != c.motion {
             crate::config::set_motion(c.motion);
             crate::pill::motion_changed();

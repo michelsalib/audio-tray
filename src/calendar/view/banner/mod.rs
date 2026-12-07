@@ -509,6 +509,23 @@ pub fn now_playing(title: &str, body: &str, cover: Option<(String, std::sync::Ar
     );
 }
 
+/// The cover of the song a showing glance announces (`app_id`'s `title`) came in late: players
+/// publish a new title before its art, so the glance went up with the last song's. Drawn again in
+/// place, its time left unchanged; nothing when that song's glance is gone or replaced.
+pub fn song_cover(app_id: &str, title: &str, cover: Option<(String, std::sync::Arc<Vec<u8>>)>) {
+    let avatar = cover.map(|(key, bytes)| rich::Picture { key, bytes });
+    with(|b| {
+        let s = b.shown.iter_mut().find(|s| s.is == Is::Song && !leaving(s) && s.toast.aumid == app_id && s.toast.title == title)?;
+        if s.toast.rich.avatar.as_ref().map(|p| &p.key) == avatar.as_ref().map(|p| &p.key) {
+            return None;
+        }
+        s.toast.rich.avatar = avatar;
+        let hwnd = s.hwnd;
+        b.relaid(hwnd);
+        Some(())
+    });
+}
+
 /// A notice of Audio Tray's as a glance in its colour (`note`), never listed, each its own (two
 /// batteries low are two). `false` when glances keep quiet now (Do not disturb, a full-screen app,
 /// the open panel) or the banners are busy: the caller then sends it as a notification, which the

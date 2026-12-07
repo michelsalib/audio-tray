@@ -180,6 +180,16 @@ struct Tray {
     tooltip_device: String,
     /// The batteries' icon on the taskbar: Windows' own, or Audio Tray's.
     battery: battery::BatteryIcons,
+    /// The song last announced (player, title) and the cover it went up with: a cover arriving
+    /// after its title reaches the glance still showing.
+    announced: Option<Announced>,
+}
+
+/// See [`Tray::announced`].
+struct Announced {
+    app_id: String,
+    title: String,
+    cover: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 thread_local! {
@@ -197,6 +207,16 @@ struct Queued {
 
 /// Run `f` on the tray state; `None` outside [`run`]. Borrows are only taken by handlers, which
 /// never nest (see the module docs), so this does not contend.
+/// A song's cover for its glance, keyed by the song and the picture: the decoded picture is kept
+/// by its key, so a cover arriving late for the same song needs a key of its own.
+fn song_cover_key(app_id: &str, title: &str, bytes: Option<std::sync::Arc<Vec<u8>>>) -> Option<(String, std::sync::Arc<Vec<u8>>)> {
+    use std::hash::{Hash, Hasher};
+    let bytes = bytes?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some((format!("cover:{app_id}:{title}:{:x}", hasher.finish()), bytes))
+}
+
 fn with_tray<R>(f: impl FnOnce(&mut Tray) -> R) -> Option<R> {
     TRAY.with(|cell| cell.try_borrow_mut().ok().and_then(|mut tray| tray.as_mut().map(f)))
 }
@@ -298,6 +318,7 @@ pub fn run(backend: WasapiBackend, settings: bool) -> Result<()> {
             batteries,
             tooltip_device: String::new(),
             battery: battery::BatteryIcons::default(),
+            announced: None,
         })
     });
     with_tray(Tray::refresh);
@@ -864,23 +885,41 @@ impl Tray {
             crate::hub::hand_over(&notice, &self.config);
         }
         if changed {
+            self.late_cover();
             self.hub_changed();
         }
+    }
+
+    /// The announced song's cover changed since its glance went up (players publish the title
+    /// first, so it may have shown the last song's): the glance takes the new one.
+    fn late_cover(&mut self) {
+        let Some(Announced { app_id, title, cover: shown }) = &mut self.announced else { return };
+        let Some(media) = self.hub.all_media().into_iter().find(|m| m.app_id == *app_id && m.title == *title) else { return };
+        // The music source keeps the same `Arc` while the bytes stay the same.
+        let same = match (&*shown, &media.cover) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if same {
+            return;
+        }
+        *shown = media.cover.clone();
+        crate::calendar::song_cover(app_id, title, song_cover_key(app_id, title, media.cover.clone()));
     }
 
     /// A new song, when Settings asks for it: a glance of Audio Tray's over the bell, its cover in
     /// the disc, "artist · player" under the title. Never on the pill (it is about what plays, not
     /// news), never in the list.
-    fn announce_song(&self, app_id: &str, title: &str, artist: &str) {
+    fn announce_song(&mut self, app_id: &str, title: &str, artist: &str) {
         if !self.config.pill.announce_tracks {
             return;
         }
         let media = self.hub.all_media().into_iter().find(|m| m.app_id == app_id).cloned();
         let player = media.as_ref().map_or_else(String::new, |m| m.app.clone());
         let body = [artist.trim(), player.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        // Keyed by the song, so its decoded picture is drawn again only for another song.
-        let cover = media.and_then(|m| m.cover).map(|bytes| (format!("cover:{app_id}:{title}"), bytes));
-        crate::calendar::now_playing(title, &body, cover, app_id);
+        let bytes = media.and_then(|m| m.cover);
+        self.announced = Some(Announced { app_id: app_id.to_string(), title: title.to_string(), cover: bytes.clone() });
+        crate::calendar::now_playing(title, &body, song_cover_key(app_id, title, bytes), app_id);
     }
 
     /// The levels moved: the tooltip follows, and a battery that just went low gets its Windows

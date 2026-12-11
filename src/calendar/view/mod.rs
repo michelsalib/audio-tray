@@ -175,6 +175,8 @@ struct View {
     shown: RefCell<Sent>,
     /// The last frame drawn: its size, its card and its drawing, to redraw only what changed.
     last: RefCell<Option<Drawn>>,
+    /// A frame is on its way ([`View::later`]): its timer is not set again until it comes.
+    frame_due: Cell<bool>,
     /// Windows keeps notifications quiet (asked of Windows on opening, each refresh and after a
     /// switch: never per frame, each asking costs a WinRT call).
     quiet: bool,
@@ -365,6 +367,7 @@ fn make(config: &Config, panel: Panel, windowless: bool) -> Result<View> {
         gfx: RefCell::new(gfx),
         shown: RefCell::new(Sent::new()),
         last: RefCell::new(None),
+        frame_due: Cell::new(false),
         quiet: !windowless && super::focus::active(),
         palette: Palette::current(),
         scale,
@@ -1028,9 +1031,13 @@ impl View {
     }
 
     /// Lay out and draw once input has settled: a wheel's burst or a sweep across targets makes
-    /// one frame, not one each (WM_TIMER comes only when no other message waits).
+    /// one frame, not one each (WM_TIMER comes only when no other message waits). Set once per
+    /// frame: setting it again restarts it, and a touchpad's stream of wheel steps, closer than a
+    /// timer tick, would hold every frame off until the scrolling stopped.
     fn later(&self) {
-        unsafe { SetTimer(Some(self.hwnd), FRAME_TIMER, 1, None) };
+        if !self.frame_due.replace(true) {
+            unsafe { SetTimer(Some(self.hwnd), FRAME_TIMER, 1, None) };
+        }
     }
 
     /// Lay out, take the hover from where the pointer is now (what scrolled under it), and show it.
@@ -1631,7 +1638,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_TIMER if wparam.0 == FRAME_TIMER => {
             let _ = unsafe { KillTimer(Some(hwnd), FRAME_TIMER) };
-            with_view(View::settle);
+            with_view(|v| {
+                v.frame_due.set(false);
+                v.settle();
+            });
         }
         WM_TIMER if wparam.0 == ANIM_TIMER => {
             if !with_view(View::step).unwrap_or(false) {

@@ -80,6 +80,18 @@ pub(super) fn on_action(action: Action) {
         }
         return;
     }
+    // A segment's tap can be a middle click the hook passed on to the shell (its buttons' place
+    // was unsure): carried out as one, if the hook's measurement has not already.
+    if let Action::CycleOutput | Action::CycleInput = action {
+        if let Some(act) = super::hook::passed_middle_tap() {
+            let flow = if action == Action::CycleInput { Flow::Input } else { Flow::Output };
+            println!("tray: tap on {flow:?} is a middle click passed on{}", if act { "" } else { " (already done)" });
+            if act {
+                on_middle_click(flow);
+            }
+            return;
+        }
+    }
     if !click_allowed(&action) {
         return;
     }

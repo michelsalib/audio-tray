@@ -128,6 +128,10 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     let message = wparam.0 as u32;
     if code >= 0 && matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN) {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if message == WM_LBUTTONDOWN {
+            // The next tap on a segment is this press's, not a middle click passed on before it.
+            PASSED_MIDDLE.store(0, SeqCst);
+        }
         if message != WM_RBUTTONDOWN && (clock_click(message == WM_LBUTTONDOWN, info.pt) || battery_click(message == WM_LBUTTONDOWN, info.pt)) {
             return LRESULT(1);
         }
@@ -233,7 +237,10 @@ fn middle_click(down: bool, pt: POINT) -> bool {
             // gives the plain icon's place, the overflow chevron's even, once the strip has widened
             // and moved beside the wifi. Measured with UI Automation instead, and the click carried
             // out if it was on our buttons after all. This press goes on to the shell, which does
-            // nothing with a middle click there.
+            // nothing with a middle click there, but its XAML raises `Tapped` for it: a segment's
+            // tap that follows is this click's ([`passed_middle_tap`]).
+            MIDDLE_DONE.store(false, SeqCst);
+            PASSED_MIDDLE.store(now_ms(), SeqCst);
             ask(Measure::MiddleClick(pt));
         }
         false
@@ -242,6 +249,28 @@ fn middle_click(down: bool, pt: POINT) -> bool {
         MIDDLE_PRESSED.store(true, Relaxed);
     }
     posted
+}
+
+/// A middle press in the tray area passed on to the shell, while the measurement says whether it
+/// was on our buttons: when ([`now_ms`]), 0 when none, or when a left press came since.
+static PASSED_MIDDLE: AtomicU64 = AtomicU64::new(0);
+/// That middle click has been carried out: by the measurement or by its tap, whichever came first.
+static MIDDLE_DONE: AtomicBool = AtomicBool::new(true);
+
+/// Milliseconds since the first call (never 0, so 0 can mean none).
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether a segment's tap is a middle click passed on to the shell (Explorer's XAML raises
+/// `Tapped` for the middle button too, and the TAP cannot tell): `Some(true)` to carry it out
+/// (the measurement has not), `Some(false)` when it has been, `None` for a left click's tap.
+/// Without this, the first middle click opened the panel: UI Automation, made on the first
+/// measurement, answered after the tap, and the panel then open dropped the click.
+pub(super) fn passed_middle_tap() -> Option<bool> {
+    let at = PASSED_MIDDLE.swap(0, SeqCst);
+    (at != 0 && now_ms().saturating_sub(at) < 2000).then(|| !MIDDLE_DONE.swap(true, SeqCst))
 }
 
 /// Whether a middle click on the bell is Audio Tray's (its notifications are on, and the click is
@@ -512,7 +541,7 @@ fn measure_worker(receive: std::sync::mpsc::Receiver<Measure>) {
                 };
                 let Some(r) = find(pt, &ours).and_then(|e| rect_of(&e)) else { continue };
                 set_icon_rect(Some(r));
-                if in_slot(pt) {
+                if in_slot(pt) && !MIDDLE_DONE.swap(true, SeqCst) {
                     let _ = post(WM_STRIP_MIDDLE, crate::taskbar::flow_code(flow_at(pt)), 0);
                 }
             }

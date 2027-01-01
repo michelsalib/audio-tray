@@ -678,6 +678,7 @@ unsafe fn sweep_claimed() {
         reorder::watch_moves(&diagnostics);
         // Properties of the shell's elements, nothing structural.
         skin::apply(&diagnostics);
+        network::tighten(&diagnostics);
         battery::tighten(&diagnostics);
     }
 

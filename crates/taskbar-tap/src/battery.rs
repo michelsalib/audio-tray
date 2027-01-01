@@ -195,9 +195,9 @@ struct Split {
     pulled: f64,
 }
 
-/// The room between the network's icon and the battery's, in DIPs: about what Windows leaves between
-/// two icons it shows.
-const ICON_GAP: f64 = 5.0;
+/// The room between the network's icon and the battery's, in DIPs: each keeps
+/// some of its own around what it draws. No less than [`PLATE_GAP`], which the two plates are apart.
+const ICON_GAP: f64 = PLATE_GAP;
 /// The most the battery is pulled left: more than a hidden icon leaves is a measure gone wrong.
 const PULL_MAX: f64 = 12.0;
 
@@ -369,8 +369,10 @@ pub unsafe fn tighten(diagnostics: &xamlom::IXamlDiagnostics) {
     let mut moved = false;
     for (section, icon, margin, pulled) in splits {
         let wanted = match (crate::network::ends_alone(diagnostics, section), offset_in(diagnostics, icon, section)) {
-            (Some(end), Some(x)) => pull_for(x - end, pulled),
-            _ => 0.0,
+            (Some(Some(end)), Some(x)) => pull_for(x - end, pulled),
+            (Some(None), _) => 0.0,
+            // Not known now: left where it is.
+            _ => continue,
         };
         if (wanted - pulled).abs() < 0.5 {
             continue;
@@ -627,10 +629,10 @@ mod tests {
     fn the_battery_settles_one_gap_after_the_network() {
         // Worked out again once the layout has followed, it stays.
         let pulled = pull_for(10.0, 0.0);
-        assert_eq!(pulled, 5.0);
+        assert_eq!(pulled, 10.0 - ICON_GAP);
         assert_eq!(pull_for(10.0 - pulled, pulled), pulled);
         // Already close: left alone. A wild measure: bounded.
-        assert_eq!(pull_for(4.0, 0.0), 0.0);
+        assert_eq!(pull_for(ICON_GAP - 1.0, 0.0), 0.0);
         assert_eq!(pull_for(90.0, 0.0), PULL_MAX);
     }
 }

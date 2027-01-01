@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use crate::log::logf;
 use crate::part::{offset_in, SavedGrid, GLYPH_BLOCK, ICON, ICON_GRID, PLATE, PLATE_GAP, QUICK_SETTINGS};
 use crate::tree::{descendants, named};
-use crate::winrt::{IGrid2, Thickness};
+use crate::winrt::{IFrameworkElement, IGrid2, Thickness};
 use crate::{tree, xaml, xamlom};
 
 const WHO: &str = "network";
@@ -42,6 +42,11 @@ const LOOKS_TAKEN: u32 = 8;
 static PART: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 /// Icon grids made plates.
 static PLATES: Mutex<Vec<Plate>> = Mutex::new(Vec::new());
+
+/// Network icons pulled to their button's left edge ([`tighten`]): how far, and their margin before.
+static PULLED: Mutex<Vec<(u64, f64, Thickness)>> = Mutex::new(Vec::new());
+/// The most one is pulled: a button pads its first icon by 4 DIPs.
+const PULL_MAX: f64 = 6.0;
 
 /// An icon's grid made a plate: how far it goes past the icon either side, and what it held before.
 #[derive(Clone, Copy)]
@@ -191,17 +196,76 @@ unsafe fn place(diagnostics: &xamlom::IXamlDiagnostics, section: u64) -> Option<
     let alone = views.iter().all(|v| *v == icon || collapsed(diagnostics, *v, section));
     // The battery left to the shell shares the plate: the button is not split, nor is the network alone.
     let split = crate::battery::battery_of(section).is_none_or(crate::battery::is_split);
-    let lit = if alone && split { span(plate).filter(|l| l.0 <= at.0 + 0.5 && l.1 >= at.1 - 0.5) } else { None };
+    let lit = if alone && split { span(plate).filter(|l| l.0 <= at.0 + 0.5 && l.1 >= at.1 - PLATE_GAP) } else { None };
     Some(Place { icon, plate, at, lit })
 }
 
-/// Where the network ends in `section`, in DIPs across it, when it is the only icon before the
-/// battery's plate (the volume icon hidden).
+/// Take up the button's own padding left of the network, alone in it: added to the room in the icon
+/// itself, it set the network apart from the microphone. The plate still starts where it did. Back
+/// where the shell had it with the volume icon. Once a sweep, as [`crate::battery::tighten`].
 ///
 /// # Safety
 /// XAML UI thread only.
-pub(crate) unsafe fn ends_alone(diagnostics: &xamlom::IXamlDiagnostics, section: u64) -> Option<f64> {
-    place(diagnostics, section).filter(|p| p.lit.is_some()).map(|p| p.at.1)
+pub unsafe fn tighten(diagnostics: &xamlom::IXamlDiagnostics) {
+    if !crate::live() {
+        return;
+    }
+    crate::lock(&PULLED).retain(|(icon, ..)| tree::type_of(*icon).is_some());
+    let mut keep = Vec::new();
+    for (section, icons) in views() {
+        let Some(place) = place(diagnostics, section) else {
+            // Not drawn for a moment (its glyph changing): left where it is.
+            keep.extend(icons);
+            continue;
+        };
+        if place.lit.is_none() {
+            continue;
+        }
+        keep.push(place.icon);
+        if place.at.0 < 0.5 || crate::lock(&PULLED).iter().any(|(icon, ..)| *icon == place.icon) {
+            continue;
+        }
+        let Some(framework) = xaml::element::<IFrameworkElement>(diagnostics, place.icon) else { continue };
+        let mut margin = Thickness::default();
+        let by = place.at.0.min(PULL_MAX);
+        if framework.get_Margin(&mut margin).is_err() || framework.put_Margin(Thickness { left: margin.left - by, ..margin }).is_err() {
+            continue;
+        }
+        crate::lock(&PULLED).push((place.icon, by, margin));
+        logf!("network: {by:.1} closer to its button's edge");
+        crate::ipc::forget_part_rects();
+    }
+    let gone: Vec<u64> = crate::lock(&PULLED).iter().map(|(icon, ..)| *icon).filter(|i| !keep.contains(i)).collect();
+    for icon in gone {
+        let_go(diagnostics, icon);
+    }
+}
+
+/// Put a pulled icon's margin back.
+///
+/// # Safety
+/// XAML UI thread only.
+unsafe fn let_go(diagnostics: &xamlom::IXamlDiagnostics, icon: u64) {
+    let held = {
+        let mut pulled = crate::lock(&PULLED);
+        pulled.iter().position(|(i, ..)| *i == icon).map(|at| pulled.remove(at))
+    };
+    if let Some((_, by, margin)) = held {
+        if let Some(framework) = xaml::element::<IFrameworkElement>(diagnostics, icon) {
+            let _ = framework.put_Margin(margin);
+        }
+        logf!("network: back {by:.1} from its button's edge");
+        crate::ipc::forget_part_rects();
+    }
+}
+
+/// Where the network ends in `section`, in DIPs across it, when it is the only icon before the
+/// battery's plate (the volume icon hidden), `Some(None)` when it is not; `None`: not known now.
+///
+/// # Safety
+/// XAML UI thread only.
+pub(crate) unsafe fn ends_alone(diagnostics: &xamlom::IXamlDiagnostics, section: u64) -> Option<Option<f64>> {
+    place(diagnostics, section).map(|p| p.lit.map(|_| p.at.1))
 }
 
 /// The pointer in a Quick Settings button, `x` DIPs across it (`None`: it left). `entered`: the
@@ -319,6 +383,10 @@ pub unsafe fn restore(diagnostics: &xamlom::IXamlDiagnostics) {
     let plates = std::mem::take(&mut *crate::lock(&PLATES));
     for plate in plates {
         put_back(diagnostics, &plate);
+    }
+    let pulled: Vec<u64> = crate::lock(&PULLED).iter().map(|(icon, ..)| *icon).collect();
+    for icon in pulled {
+        let_go(diagnostics, icon);
     }
     OVER.store(false, Ordering::SeqCst);
     MEASURED.store(false, Ordering::SeqCst);

@@ -17,8 +17,10 @@ pub mod lifecycle;
 mod log;
 mod part;
 pub mod music;
+mod network;
 mod reorder;
 mod restore;
+mod skin;
 mod tree;
 mod watch;
 mod winrt;
@@ -540,7 +542,10 @@ pub(crate) unsafe fn stand_down() {
             clock::release_text();
             clock::restore(&diagnostics);
             clock::unsplit(&diagnostics);
+            skin::restore(&diagnostics);
+            skin::forget();
             battery::restore(&diagnostics);
+            network::restore(&diagnostics);
         }
         None => logf!("stand down: no IXamlDiagnostics — cannot revert"),
     }
@@ -607,7 +612,7 @@ pub(crate) unsafe fn sweep() {
 }
 
 /// audio-tray opened a panel, swapped it, or closed it (`tap_proto::OPEN_*`): the button of the open
-/// card stays lit (the clock, the bell, the battery), and no tooltip of ours shows over the panel.
+/// card stays lit (the clock, the bell, the battery, the network), and no tooltip of ours shows over the panel.
 /// The battery's tooltip, which waits while a panel is open, goes on only once the quieted ones are
 /// given back: one given back (a bare value is put back by `SetToolTip`) must not cover it.
 pub(crate) fn panel_changed(open: usize) {
@@ -617,9 +622,13 @@ pub(crate) fn panel_changed(open: usize) {
         if open == tap_proto::OPEN_NONE {
             clock::quiet_tooltips(&diagnostics, false, &[]);
             battery::panel_changed(&diagnostics);
+            network::panel_changed(&diagnostics);
         } else {
             battery::panel_changed(&diagnostics);
-            clock::quiet_tooltips(&diagnostics, true, &battery::icons());
+            network::panel_changed(&diagnostics);
+            let mut icons = battery::icons();
+            icons.extend(network::icons(&diagnostics));
+            clock::quiet_tooltips(&diagnostics, true, &icons);
         }
     }
 }
@@ -665,6 +674,11 @@ unsafe fn sweep_claimed() {
         wire_transport_now(&diagnostics);
         clock::wire(&diagnostics);
         battery::wire(&diagnostics);
+        network::wire(&diagnostics);
+        reorder::watch_moves(&diagnostics);
+        // Properties of the shell's elements, nothing structural.
+        skin::apply(&diagnostics);
+        battery::tighten(&diagnostics);
     }
 
     // **Do not remove.** `put_Content` while the event stream is still running never returns and
@@ -689,9 +703,12 @@ unsafe fn sweep_claimed() {
         let _phase = watch::enter("sweep: re-apply after a handover");
         logf!("handover changed the shell edits — reverting and applying them again");
         // The same app stays: its clock text too (it is not sent again).
-        let text = clock::keep_text();
+        let (text, look) = (clock::keep_text(), skin::keep());
         stand_down();
         clock::put_back_text(text);
+        if let Some(look) = look {
+            skin::set(&look);
+        }
         // Back up for the same owner: `stand_down` cleared the active flags and the status clock.
         ACTIVE.store(true, Ordering::SeqCst);
         CURRENT.store(GENERATION.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -764,7 +781,7 @@ unsafe fn sweep_claimed() {
     // hover preview's buttons are rebuilt per hover and must be wired within it.
     // Without the audio buttons there is no strip to wait for.
     let strip_settled = !BUTTONS.load(Ordering::SeqCst) || (strip_placed() && reorder::settled() && segments_wired());
-    let settled = strip_settled && music::tile::host().is_none() && clock::settled() && battery::settled();
+    let settled = strip_settled && music::tile::host().is_none() && clock::settled() && battery::settled() && network::settled();
     lifecycle::set_sweep_pace(settled);
     report_status();
 }
@@ -818,6 +835,14 @@ pub(crate) unsafe fn restyle(
     // Fast pace first, so a declined sweep is retried soon.
     lifecycle::set_sweep_pace(false);
     unsafe { sweep() };
+}
+
+/// The strip's look changed: drawn afresh at the next sweep (which applies the quiet-stream gate).
+pub(crate) fn redraw_strip() {
+    STRIP_REVISION.fetch_add(1, Ordering::SeqCst);
+    *lock(&DECORATED) = None;
+    lock(&WIRED).clear();
+    unsafe { lifecycle::set_sweep_pace(false) };
 }
 
 /// Whether the strip's segments have had their pointer handlers attached.

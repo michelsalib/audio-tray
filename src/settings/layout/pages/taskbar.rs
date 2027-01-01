@@ -1,6 +1,6 @@
 //! The Taskbar page: Audio Tray's buttons there, and Windows' shortcuts for what they replace.
 
-use crate::config::{BellMiddleClick, MiddleClick};
+use crate::config::{BellMiddleClick, MiddleClick, TaskbarStyle};
 use crate::lang::tr;
 
 use super::super::choice::{BELL_MIDDLE_CLICKS, MIDDLE_CLICKS};
@@ -21,6 +21,16 @@ pub(in crate::settings::layout) fn taskbar(col: &mut Column, model: &Model) {
         col.gap(8.0);
     }
     note(col, tr("On each button, a left click opens its panel and a right click its menu", "Sur chaque bouton, un clic gauche ouvre son panneau et un clic droit son menu"));
+
+    // How they all look: as Windows' own, or each saying how things stand.
+    col.section(tr("Icon style", "Style des icônes"));
+    note(col, tr("For the audio buttons, and Windows' icons that are Audio Tray's below; the others keep Windows' look", "Pour les boutons audio, et les icônes de Windows confiées à Audio Tray ci-dessous ; les autres gardent l’aspect de Windows"));
+    let styles = [
+        (TaskbarStyle::Classic, tr("Classic", "Classique"), tr("White, as Windows' own", "Blanches, comme celles de Windows")),
+        (TaskbarStyle::Live, tr("Live", "Vivantes"), tr("Volume, battery, date, next meeting", "Volume, batterie, date, réunion")),
+    ];
+    let tiles = choice_tiles(&styles, &TaskbarStyle::ALL, c.strip.style, Picture::TaskbarStyle, Choice::TaskbarStyle);
+    col.tiles(None, &tiles, Gate::needs(!c.injects(), needs_tap(), None), BUTTON_TILE_H);
 
     // The audio buttons.
     col.section(tr("Audio buttons", "Boutons audio"));
@@ -82,6 +92,16 @@ pub(in crate::settings::layout) fn taskbar(col: &mut Column, model: &Model) {
     col.tiles(Some((tr("Middle click", "Clic du milieu"), tr("On the bell", "Sur la cloche"))), &tiles, bell_off, BUTTON_TILE_H);
     col.toggle(None, tr("How many wait", "Nombre en attente"), plain(tr("A count on the bell; crossed out while Windows keeps them quiet", "Un compteur sur la cloche ; barré quand Windows les met en silence")), bell_off, Toggle::ClockUnread);
 
+    // The network icon.
+    col.section(tr("Network", "Réseau"));
+    col.toggle(
+        Some('\u{E701}'),
+        tr("Audio Tray's Wi-Fi and Bluetooth", "Wi-Fi et Bluetooth d’Audio Tray"),
+        plain(tr("On a click on Windows' network icon, in place of Quick Settings; those are a button away in the panel, or Win+A", "Au clic sur l’icône réseau de Windows, à la place des Paramètres rapides ; ceux-ci restent accessibles depuis le panneau, ou par Win+A")),
+        Gate::needs(!c.injects(), needs_tap(), None),
+        Toggle::Network,
+    );
+
     // Windows' shortcuts for what the buttons replace.
     col.section(tr("Shortcuts", "Raccourcis"));
     col.toggle(None, tr("Win+Ctrl+V opens the audio panel", "Win+Ctrl+V ouvre le panneau audio"), plain(tr("Windows' shortcut for its sound output", "Le raccourci de Windows pour sa sortie audio")), Gate::Open, Toggle::StripShortcut);
@@ -120,7 +140,7 @@ mod tests {
         m.config.calendar.bell = true;
         let laid = page(&m, 900.0, &measure);
         let sections: Vec<&str> = laid.items.iter().filter_map(|i| if let Kind::Section(s) = i.kind { Some(s) } else { None }).collect();
-        assert_eq!(&sections[..4], ["Audio buttons", "Clock", "Bell", "Shortcuts"]);
+        assert_eq!(&sections[..6], ["Icon style", "Audio buttons", "Clock", "Bell", "Network", "Shortcuts"]);
         assert!(laid.hits.iter().any(|(_, t)| matches!(t, Target::Choice(Choice::BellMiddle, _))));
         m.page = Page::Notifications;
         m.calendar.notifications_denied = true;

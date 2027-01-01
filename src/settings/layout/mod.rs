@@ -174,6 +174,12 @@ pub(super) enum Toggle {
     BatteryToast,
     /// Audio Tray's own battery icon paints a good level in the accent.
     BatteryAccent,
+    /// The displays' brightness in the batteries' card.
+    Brightness,
+    /// The displays dim at night.
+    NightDim,
+    /// Windows' network icon opens the network panel.
+    Network,
     Browser,
     /// Follow site `i` of [`crate::integrations::browser::SITES`] when not every site is.
     Site(usize),
@@ -261,6 +267,9 @@ switches! {
     BatteryTooltip => batteries.tooltip,
     BatteryToast => batteries.toast,
     BatteryAccent => batteries.icon_accent,
+    Brightness => batteries.brightness,
+    NightDim => batteries.night_dim,
+    Network => network.taskbar_icon,
 }
 
 /// The calendar connector's buttons.
@@ -400,6 +409,8 @@ pub(super) enum Picture {
     Bar(MotionStyle),
     Volume(MotionStyle),
     Colour(WaveColour),
+    /// How the taskbar's icons look.
+    TaskbarStyle(crate::config::TaskbarStyle),
     /// What a middle click on a taskbar audio button does.
     Click(MiddleClick),
     /// What a middle click on the bell does.

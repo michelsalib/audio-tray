@@ -116,6 +116,17 @@ pub enum Font {
     /// Small labels (11), and their emphasis.
     Tiny,
     TinyStrong,
+    /// How many wait, in the live style's small badge (8.5, semibold).
+    Badge,
+    /// The month on the taskbar's calendar page (7.5, semibold).
+    Micro,
+    /// An icon glyph between the two others (12), and larger ones (22, 40).
+    IconTiny,
+    IconBig,
+    IconHuge,
+    /// Figures to read across the room (34, 54, semibold).
+    Number,
+    Huge,
     /// Wrapping text from the top (a notification's body, an event's notes).
     Wrap,
     /// [`Font::Title`], wrapping (an event's title in its details).
@@ -125,7 +136,7 @@ pub enum Font {
 impl Font {
     /// Every font, in its own order: [`Gfx`] makes their formats in this order and finds each by
     /// its value.
-    const ALL: [Font; 12] = [
+    const ALL: [Font; 19] = [
         Font::Body,
         Font::Strong,
         Font::Caption,
@@ -136,6 +147,13 @@ impl Font {
         Font::Title,
         Font::Tiny,
         Font::TinyStrong,
+        Font::Badge,
+        Font::Micro,
+        Font::IconTiny,
+        Font::IconBig,
+        Font::IconHuge,
+        Font::Number,
+        Font::Huge,
         Font::Wrap,
         Font::TitleWrap,
     ];
@@ -145,6 +163,7 @@ impl Font {
     fn spec(self) -> crate::text::Spec {
         use crate::text::Flow::{Line, Wrap};
         let text = w!("Segoe UI Variable Text");
+        let display = w!("Segoe UI Variable Display");
         let icons = w!("Segoe Fluent Icons");
         let (family, weight, size, flow) = match self {
             Font::Body => (text, DWRITE_FONT_WEIGHT_NORMAL, 14.0, Line),
@@ -157,6 +176,13 @@ impl Font {
             Font::Title => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.0, Line),
             Font::Tiny => (text, DWRITE_FONT_WEIGHT_NORMAL, 11.0, Line),
             Font::TinyStrong => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0, Line),
+            Font::Badge => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 8.5, Line),
+            Font::Micro => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 7.5, Line),
+            Font::IconTiny => (icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0, Line),
+            Font::IconBig => (icons, DWRITE_FONT_WEIGHT_NORMAL, 22.0, Line),
+            Font::IconHuge => (icons, DWRITE_FONT_WEIGHT_NORMAL, 40.0, Line),
+            Font::Number => (display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 34.0, Line),
+            Font::Huge => (display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 54.0, Line),
             Font::Wrap => (text, DWRITE_FONT_WEIGHT_NORMAL, 13.0, Wrap),
             Font::TitleWrap => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 18.0, Wrap),
         };
@@ -417,6 +443,50 @@ impl Pen<'_> {
         })();
         if let Err(e) = drawn {
             eprintln!("calendar: could not draw a pie ({e})");
+        }
+    }
+
+    /// An arc of circle `r`'s inside edge, `width` thick with round ends, from `from` to `to` (turns,
+    /// clockwise from the top).
+    pub fn arc(&self, r: R, width: f32, from: f32, to: f32, c: Color) {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_SIZE_F};
+        use windows::Win32::Graphics::Direct2D::{D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE};
+        let span = (to - from).clamp(0.0, 1.0);
+        if span >= 0.999 {
+            self.ring(r, width, c);
+            return;
+        }
+        if span <= 0.0005 {
+            return;
+        }
+        let brush = self.brush(c);
+        let radius = (r.w.min(r.h) - width) / 2.0;
+        let at = |turn: f32| {
+            let angle = turn * std::f32::consts::TAU;
+            Vector2 { X: r.x + r.w / 2.0 + radius * angle.sin(), Y: r.y + r.h / 2.0 - radius * angle.cos() }
+        };
+        let drawn = (|| -> windows::core::Result<()> {
+            unsafe {
+                let path = self.gfx.factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(at(from), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: at(from + span),
+                    size: D2D_SIZE_F { width: radius, height: radius },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if span > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                let round = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+                let style = self.gfx.factory.CreateStrokeStyle(&round, None)?;
+                self.target.DrawGeometry(&path, brush, width, &style);
+            }
+            Ok(())
+        })();
+        if let Err(e) = drawn {
+            eprintln!("calendar: could not draw an arc ({e})");
         }
     }
 

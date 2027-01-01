@@ -1,5 +1,5 @@
-//! The panel: one card over the clock's corner ([`scene`]), the calendar (the clock's) or the
-//! notification centre (the bell's), as [`Panel`] says. The card is a per-pixel-alpha layered
+//! The panel: one card over the clock's corner ([`scene`]), the calendar (the clock's), the
+//! notification centre (the bell's), the batteries, the network or the audio, as [`Panel`] says. The card is a per-pixel-alpha layered
 //! window over Windows' acrylic, drawn off screen with Direct2D ([`paint`]) and presented whole on
 //! every change (no `WM_PAINT`). No capture: the tray's mouse hook closes it on a click elsewhere,
 //! and that click still lands where it was aimed.
@@ -17,12 +17,15 @@ mod editor;
 mod locale;
 mod paint;
 mod scene;
+pub(super) mod audio;
 mod batteries;
+mod network;
 pub(crate) mod words;
 mod badge;
+pub mod skin;
 mod describe;
 mod render;
-pub use badge::{badge, battery_dot, focus_pie, Badge};
+pub use badge::{badge, battery_dot, focus_pie, set_badge_fill, taskbar_dpi, Badge};
 use describe::*;
 use render::*;
 
@@ -36,12 +39,12 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetCursorPos, ShowWindow, SW_SHOWNA, WA_INACTIVE, WHEEL_DELTA, WINDOW_EX_STYLE, WM_ACTIVATE,
-    WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER, KillTimer, SetTimer, WindowFromPoint, GetAncestor, GA_ROOT,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER, KillTimer, SetTimer, WindowFromPoint, GetAncestor, GA_ROOT,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
@@ -77,13 +80,14 @@ const REFRESH_TIMER: usize = 3;
 const REFRESH_MS: u32 = 30_000;
 /// A frame once input has settled ([`View::later`]).
 const FRAME_TIMER: usize = 4;
-/// The frames of a notification collapsing away and of the card easing to its height.
-const ANIM_TIMER: usize = 5;
-const ANIM_MS: u32 = 16;
+/// What came from another thread while the view was busy: looked at again.
+const DATA_TIMER: usize = 8;
+const DATA_RETRY_MS: u32 = 50;
 /// How long a dismissed notification takes to collapse.
 const COLLAPSE: Duration = Duration::from_millis(200);
-/// Each frame, the card's height covers this much of what is left to its own.
-const EASE: f32 = 0.35;
+/// How long the card takes to its new height, and one card to fade into another where the panel stands
+/// ([`View::switch`]).
+const SWAP: Duration = Duration::from_millis(200);
 /// How far ahead the next event is looked for.
 const AHEAD: i64 = 7 * DAY;
 
@@ -101,8 +105,8 @@ thread_local! {
 struct Flags {
     /// The open panel's window (0: none).
     open: Cell<isize>,
-    /// When it last closed.
-    closed_at: Cell<Option<Instant>>,
+    /// When it last closed, and on which card.
+    closed_at: Cell<Option<(Instant, Panel)>>,
     /// The close animation is running.
     closing: Cell<bool>,
     /// The panel really has the foreground (`GetForegroundWindow` says so), so losing it is the
@@ -116,6 +120,64 @@ struct Flags {
 
 fn flags<R>(f: impl FnOnce(&Flags) -> R) -> R {
     FLAGS.with(f)
+}
+
+/// The open panel's window, for other threads (0: none).
+static OPEN_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Posted to it: what another thread reads for a card moved ([`data_changed`]).
+const WM_DATA: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+/// Posted to it by [`frames`]: the screen is about to show another picture.
+const WM_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+
+/// What a card shows from another thread moved: the open panel follows. Any thread.
+pub(super) fn data_changed() {
+    let open = OPEN_WINDOW.load(std::sync::atomic::Ordering::SeqCst);
+    if open != 0 {
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(open as *mut _)), WM_DATA, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The window whose frames are wanted (0: none), and whether one is posted and not handled yet.
+static FRAMES_FOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static FRAME_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Have [`WM_FRAME`] posted to `hwnd` once per picture of the screen until [`FRAMES_FOR`] is cleared. A
+/// timer ticks every 16 or 31 ms, whatever the screen does, and only once no other message waits; the
+/// compositor's own beat is waited for on a thread, so this one keeps taking input. Never two waiting:
+/// a frame that takes longer than the screen's only halves the pace.
+fn frames(hwnd: HWND) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if FRAMES_FOR.swap(hwnd.0 as isize, SeqCst) != 0 {
+        return;
+    }
+    FRAME_WAITS.store(false, SeqCst);
+    let beat = || {
+        loop {
+            if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let to = FRAMES_FOR.load(SeqCst);
+            if to == 0 {
+                return;
+            }
+            if !FRAME_WAITS.swap(true, SeqCst) {
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(to as *mut _)), WM_FRAME, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    };
+    if std::thread::Builder::new().name("panel-frames".into()).spawn(beat).is_err() {
+        FRAMES_FOR.store(0, SeqCst);
+    }
+}
+
+/// `hour` o'clock, as the panel writes times.
+pub fn clock_hour(hour: u8) -> String {
+    locale::clock(hour as i64 * 3600)
+}
+
+/// The open panel lists the notifications: no banner is needed for one.
+fn lists_notifications() -> bool {
+    is_open() && with_view(|v| v.panel == Panel::Notifications).unwrap_or(true)
 }
 
 /// Whether the panel is open.
@@ -216,10 +278,11 @@ struct View {
     toasts: Vec<Toast>,
     /// Notifications dismissed and collapsing away (still in `toasts` meanwhile), and since when.
     leaving: Vec<(u32, Instant)>,
-    /// The notification card's height while it eases to its own (`None`: at its own).
-    shown_h: Option<f32>,
-    /// The card the last scene was built for: easing is between two heights of the same card.
-    scene_panel: Panel,
+    /// The card's height on its way to its own (`None`: at its own). The card is laid out and drawn at
+    /// its own height throughout: only how much of it shows moves ([`render::source_row`]).
+    ease: Option<Ease>,
+    /// The card before this one, fading out under it ([`View::switch`]).
+    swap: Option<render::Swap>,
     /// The notification whose reply box is open, and what is typed in it (the others' drafts are
     /// kept in [`drafts`]).
     draft: Option<(u32, editor::Editor)>,
@@ -240,6 +303,41 @@ struct View {
     refocus: Option<usize>,
     /// This PC's battery, read on each reload (the batteries' card).
     pc: Option<crate::batteries::SystemBattery>,
+    /// The displays whose brightness the batteries' card sets, and the one being dragged.
+    displays: Vec<crate::brightness::Display>,
+    dragging: Option<usize>,
+    /// The wheel's travel over a slider not yet a whole percent (touchpads send bits), and which one's.
+    wheel_left: Option<(usize, f32)>,
+    /// The key just pressed acted on the ring's target: its character is not typed.
+    key_taken: bool,
+    /// The network's card.
+    net: network::Net,
+    /// The audio's card, while it is the one shown.
+    audio: Option<audio::Audio>,
+}
+
+/// A height on its way to another.
+#[derive(Clone, Copy, Debug)]
+struct Ease {
+    from: f32,
+    to: f32,
+    since: Instant,
+}
+
+impl Ease {
+    fn done(&self) -> bool {
+        self.since.elapsed() >= SWAP
+    }
+
+    fn at(&self) -> f32 {
+        self.from + (self.to - self.from) * eased(self.since)
+    }
+}
+
+/// How far a movement of [`SWAP`] begun at `since` has come, 0..=1: quick at first, then settling.
+fn eased(since: Instant) -> f32 {
+    let t = (since.elapsed().as_secs_f32() / SWAP.as_secs_f32()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// Work to do once the view's state is released: it may pump messages.
@@ -263,10 +361,12 @@ pub fn toggle(config: &Config, panel: Panel) {
         } else {
             println!("calendar: now the {panel:?}");
             with_view(|v| v.switch(panel));
+            banner::panel_changed();
         }
         return;
     }
-    if flags(|f| f.closed_at.get()).is_some_and(|at| at.elapsed() < SETTLE) {
+    // The click that closed it, on its own button. Another card's button opens its own.
+    if flags(|f| f.closed_at.get()).is_some_and(|(at, was)| was == panel && at.elapsed() < SETTLE) {
         return;
     }
     println!("calendar: opening the {panel:?}");
@@ -293,7 +393,12 @@ pub fn refresh() {
         if let Some((id, draft)) = super::notifications::take_failure() {
             // An action the app did not take: its notification is back, with what was typed.
             if let Some(text) = draft.filter(|t| !t.is_empty()) {
-                v.draft = Some((id, editor::Editor::new(text)));
+                if v.panel == Panel::Notifications {
+                    v.draft = Some((id, editor::Editor::new(text)));
+                } else {
+                    // Its box is not on this card: an open one would take the keyboard unseen.
+                    drafts::keep(id, &text);
+                }
             }
             v.say(words::words().app_did_not_take);
         }
@@ -311,6 +416,14 @@ pub fn quiet_changed() {
 
 fn with_view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
     VIEW.with(|cell| cell.try_borrow_mut().ok().and_then(|mut v| v.as_mut().map(f)))
+}
+
+/// What another thread reads for the cards moved. The view busy (a call in it let messages through): a
+/// little later, or the card would keep what it had until the next change.
+fn follow_data(hwnd: HWND) {
+    if with_view(View::data_moved).is_none() && VIEW.with(|cell| cell.try_borrow_mut().is_err()) {
+        unsafe { SetTimer(Some(hwnd), DATA_TIMER, DATA_RETRY_MS, None) };
+    }
 }
 
 /// The monitor under `point`: its scale, its rectangle and its work area.
@@ -394,8 +507,8 @@ fn make(config: &Config, panel: Panel, windowless: bool) -> Result<View> {
         detail: None,
         toasts: Vec::new(),
         leaving: Vec::new(),
-        shown_h: None,
-        scene_panel: panel,
+        ease: None,
+        swap: None,
         draft: None,
         menu_for: None,
         clocks: Vec::new(),
@@ -408,6 +521,12 @@ fn make(config: &Config, panel: Panel, windowless: bool) -> Result<View> {
         refocus: None,
         flash: None,
         pc: None,
+        displays: Vec::new(),
+        dragging: None,
+        wheel_left: None,
+        key_taken: false,
+        net: network::Net::default(),
+        audio: None,
     };
     Ok(view)
 }
@@ -443,17 +562,19 @@ pub fn prewarm(config: &Config) {
 }
 
 fn create(config: &Config, panel: Panel) -> Result<()> {
-    // The panel lists what the banners showed.
-    banner::clear();
     let mut view = make(config, panel, false)?;
     let hwnd = view.hwnd;
     super::notifications::set_watching(true);
+    view.follow_sources();
     view.reload();
     view.fetch();
     view.place();
     view.draw_frame();
     VIEW.with(|cell| *cell.borrow_mut() = Some(view));
     flags(|f| f.open.set(hwnd.0 as isize));
+    OPEN_WINDOW.store(hwnd.0 as isize, std::sync::atomic::Ordering::SeqCst);
+    // What was read while there was no window to tell yet.
+    data_changed();
     with_view(|v| {
         unsafe {
             let _ = ShowWindow(v.hwnd, SW_SHOWNA);
@@ -481,6 +602,7 @@ fn create(config: &Config, panel: Panel) -> Result<()> {
     // at once), and the tray's mouse hook closes the calendar as it passes ([`keep_rect`]).
     arrow();
     keep_rect();
+    banner::panel_changed();
     crate::taskbar::notify_panel(panel_code(panel));
     Ok(())
 }
@@ -491,15 +613,17 @@ fn panel_code(panel: Panel) -> usize {
         Panel::Calendar => tap_proto::OPEN_CALENDAR,
         Panel::Notifications => tap_proto::OPEN_NOTIFICATIONS,
         Panel::Batteries => tap_proto::OPEN_BATTERIES,
+        Panel::Network => tap_proto::OPEN_NETWORK,
+        Panel::Audio => tap_proto::OPEN_AUDIO,
     }
 }
 
 /// What the scene is built from before anything is read (never shown).
 fn empty_input() -> scene::Input {
     scene::Input {
+        audio_h: 0.0,
         panel: Panel::Calendar,
         room: 0.0,
-        card_h: None,
         grid: scene::Grid::Comfortable,
         rows_max: 5,
         week_numbers: Vec::new(),
@@ -522,12 +646,16 @@ fn empty_input() -> scene::Input {
         empty: String::new(),
         list_scroll: 0.0,
         focus_label: String::new(),
+        focus_minutes: 0,
         focus_left: None,
         detail: None,
         hover: None,
         show_tip: None,
         pc: None,
         devices: Vec::new(),
+        displays: Vec::new(),
+        night: None,
+        net: scene::NetCard::default(),
         light: false,
         look: scene::BannerLook::Windows,
         notice: scene::Notice::None,
@@ -589,6 +717,64 @@ impl View {
         self.pc = crate::batteries::system();
     }
 
+    /// Follow what the card shown reads from other threads, and nothing else's: the displays'
+    /// brightness, the network, the audio devices. Their last reading shows until the next comes.
+    fn follow_sources(&mut self) {
+        self.dragging = None;
+        if self.panel == Panel::Batteries && self.config.batteries.brightness {
+            crate::brightness::open();
+        } else {
+            crate::brightness::close();
+        }
+        self.displays = self.read_displays();
+        self.net = network::Net::default();
+        if self.panel == Panel::Network {
+            crate::network::open();
+            self.net.follow();
+        } else {
+            crate::network::close();
+        }
+        self.follow_audio();
+    }
+
+    fn read_displays(&self) -> Vec<crate::brightness::Display> {
+        if self.config.batteries.brightness { crate::brightness::displays() } else { Vec::new() }
+    }
+
+    /// Display `i` to `level`, at once here and as soon as it can there.
+    fn set_brightness(&mut self, i: usize, level: i32) {
+        let level = level.clamp(0, 100) as u8;
+        let Some(display) = self.displays.get_mut(i).filter(|d| d.level != level) else { return };
+        display.level = level;
+        crate::brightness::set(&display.id, level);
+        self.later();
+    }
+
+    /// The slider being dragged follows the pointer, at client pixel `(x, y)`.
+    fn drag_brightness(&mut self, x: i32, y: i32) {
+        let Some(i) = self.dragging else { return };
+        let (x, y) = self.scene_point(x, y);
+        let Some(level) = self.scene.sliders.get(i).and_then(|s| s.level_at(x, y)) else { return };
+        self.set_brightness(i, level.round() as i32);
+    }
+
+    /// The displays' dimming at night, as the batteries' card says it.
+    fn night(&self, t: &words::Words) -> scene::Night {
+        let b = &self.config.batteries;
+        let hour = |h: u8| locale::clock(h as i64 * 3600);
+        scene::Night { on: b.night_dim, line: (t.night_line)(&(t.percent)(b.night_level), &hour(b.night_from), &hour(b.night_to)), from: b.night_from, to: b.night_to, noon: hour(12), midnight: hour(0) }
+    }
+
+    /// The tallest a card can be, in DIPs.
+    fn room(&self) -> f32 {
+        (self.work.bottom - self.work.top) as f32 / self.scale - 2.0 * MARGIN
+    }
+
+    /// Whether a box has the keyboard: a reply's, or a network's password.
+    fn typing(&mut self) -> bool {
+        self.draft.is_some() || self.net.password().is_some()
+    }
+
     fn fetch(&self) {
         if self.has_sources {
             super::fetch(&self.setup, super::days_around(self.month.0, self.month.1), false);
@@ -606,19 +792,22 @@ impl View {
         let today = self.today;
         let t = words::words();
         let groups = self.groups();
+        // Only the calendar's card reads the events: the others are laid out again as often as a
+        // slider moves, and sorting a year of them each time shows.
+        let calendar = self.panel == Panel::Calendar;
         // The month shown (without the grid, none).
-        let days: Vec<i32> = if self.grid() == scene::Grid::None {
+        let days: Vec<i32> = if !calendar || self.grid() == scene::Grid::None {
             Vec::new()
         } else {
             let start = self.week_start(time::days_from_civil(self.month.0, self.month.1, 1));
             (0..42).map(|i| start + i).collect()
         };
         let cells = self.month_cells(&days);
-        let day_plan = (self.panel == Panel::Calendar && self.day_mode()).then(|| self.day_plan(now));
+        let day_plan = (calendar && self.day_mode()).then(|| self.day_plan(now));
         if day_plan.is_some() && std::mem::take(&mut self.scroll_due) {
             self.list_scroll = self.day_scroll();
         }
-        let Agenda { hero: hero_view, list_title, rows: row_views, empty } = if day_plan.is_some() {
+        let Agenda { hero: hero_view, list_title, rows: row_views, empty } = if !calendar || day_plan.is_some() {
             Agenda { hero: None, list_title: String::new(), rows: Vec::new(), empty: String::new() }
         } else {
             self.agenda(now)
@@ -637,7 +826,9 @@ impl View {
             .collect::<Vec<_>>()
             .join(" · ");
         let detail = self.detail.as_ref().map(|e| detail_view(e, &self.setup, now, self.selected));
-        let notice = if !self.has_sources {
+        let notice = if !calendar {
+            scene::Notice::None
+        } else if !self.has_sources {
             scene::Notice::NoSources
         } else if let Some(problem) = super::problem(&self.setup) {
             scene::Notice::Problem(problem)
@@ -650,8 +841,8 @@ impl View {
         let (pc, devices) = batteries::lines(self);
         scene::Input {
             panel: self.panel,
-            room: (self.work.bottom - self.work.top) as f32 / self.scale - 2.0 * MARGIN,
-            card_h: None,
+            room: self.room(),
+            audio_h: self.audio_height(),
             groups,
             unread: self.toasts.len(),
             quiet: self.quiet,
@@ -670,12 +861,24 @@ impl View {
             empty,
             list_scroll: self.list_scroll,
             focus_label,
+            focus_minutes: self.config.calendar.focus_minutes as i64,
             focus_left: focus.map(|end| (((end - now) + 59) / 60).max(1)),
             detail,
             hover: self.hover,
             show_tip: self.show_tip,
             pc,
             devices,
+            displays: self
+                .displays
+                .iter()
+                .map(|d| scene::DisplayLevel {
+                    // The built-in screen alone needs no name.
+                    name: if d.internal { if self.displays.len() > 1 { t.built_in_screen.to_string() } else { String::new() } } else { d.name.clone() },
+                    level: d.level,
+                })
+                .collect(),
+            night: (self.panel == Panel::Batteries).then(|| self.night(t)),
+            net: if self.panel == Panel::Network { self.net.card(|id| batteries::level_of(id).map(|level| (level, crate::batteries::Tone::of(level, self.config.batteries.low_at)))) } else { scene::NetCard::default() },
             light: self.palette.bg.0 > 0.5,
             look: self.config.calendar.banner_look,
             notice,
@@ -907,10 +1110,20 @@ impl View {
     }
 
     /// Become the other card where the panel stands (the clock's or the bell's, clicked while the
-    /// panel is open): what belonged to the card shown goes.
+    /// panel is open): what belonged to the card shown goes. Whichever the two are, the card eases
+    /// from the height it has to its own and the one fades into the other.
     fn switch(&mut self, panel: Panel) {
+        #[cfg(feature = "dev")]
+        let asked = Instant::now();
+        let animate = crate::win::animations_on();
+        self.swap = animate.then(|| self.swap_from()).flatten();
         self.panel = panel;
+        // A reply being typed waits for its box to open again: out of sight, it would take the keys.
+        if let Some((id, editor)) = self.draft.take() {
+            drafts::keep(id, editor.text());
+        }
         self.pc = crate::batteries::system();
+        self.follow_sources();
         self.detail = None;
         self.menu_for = None;
         self.hover = None;
@@ -920,9 +1133,23 @@ impl View {
         self.flash = None;
         self.center_scroll = 0.0;
         self.list_scroll = 0.0;
-        // The other card at its own height at once (easing is within one card).
-        self.shown_h = None;
-        self.relayout();
+        // From the height it has now, mid-way through another change or not.
+        let from = self.shown_height();
+        self.ease = None;
+        self.place();
+        self.draw_frame();
+        #[cfg(feature = "dev")]
+        println!("pace: {panel:?} ready in {:.1} ms", asked.elapsed().as_secs_f32() * 1000.0);
+        if animate {
+            // What the new card had to read and draw first is not part of the movement.
+            self.ease = Some(Ease { from, to: self.scene.main.h, since: Instant::now() });
+            if let Some(swap) = self.swap.as_mut() {
+                swap.begin();
+            }
+            self.put();
+            self.animate_soon();
+        }
+        self.render();
         crate::taskbar::notify_panel(panel_code(panel));
     }
 
@@ -958,42 +1185,71 @@ impl View {
     /// Run the animation frames (until [`View::step`] says they are done).
     fn animate_soon(&self) {
         if !self.hwnd.is_invalid() {
-            unsafe { SetTimer(Some(self.hwnd), ANIM_TIMER, ANIM_MS, None) };
+            frames(self.hwnd);
         }
+    }
+
+    /// Something moves: the card's height, a card fading into another, a notification collapsing.
+    fn moving(&self) -> bool {
+        !self.leaving.is_empty() || self.ease.is_some() || self.swap.is_some()
     }
 
     /// One frame: notifications done collapsing go for good, the card's height comes nearer its
     /// own, and the scene is shown. `false` once nothing moves any more.
     fn step(&mut self) -> bool {
+        let collapsing = !self.leaving.is_empty();
         let done: Vec<u32> = self.leaving.iter().filter(|(_, since)| since.elapsed() >= COLLAPSE).map(|(id, _)| *id).collect();
         if !done.is_empty() {
             self.toasts.retain(|t| !done.contains(&t.id));
             self.leaving.retain(|(id, _)| !done.contains(id));
         }
-        if let Some(shown) = self.shown_h {
-            let target = scene::natural_height(&self.input());
-            let next = shown + (target - shown) * EASE;
-            self.shown_h = ((target - next).abs() >= 0.5).then_some(next);
+        if self.ease.is_some_and(|e| e.done()) {
+            self.ease = None;
         }
-        self.settle();
-        !self.leaving.is_empty() || self.shown_h.is_some()
+        if self.swap.as_ref().is_some_and(render::Swap::done) {
+            self.swap = None;
+        }
+        let more = self.moving();
+        if collapsing || !more {
+            // Laid out anew; at the end, with what the pointer is on now.
+            self.settle();
+        } else {
+            // The same card, more or less of it: nothing to lay out or draw.
+            self.put();
+            self.present((0, 0), 255);
+        }
+        self.moving()
     }
 
     /// Lay out for what there is now, and put the panel in its corner. The open card does not jump
     /// to a new height: it eases there ([`View::step`]).
     fn place(&mut self) {
-        let mut input = self.input();
-        let natural = scene::natural_height(&input);
-        let current = self.scene.main.h;
-        let open = is_open_panel(self.hwnd);
-        if open && self.shown_h.is_none() && self.scene_panel == self.panel && current > 0.0 && (natural - current).abs() > 0.5 {
-            self.shown_h = Some(current);
-            self.animate_soon();
-        }
-        input.card_h = self.shown_h;
+        let input = self.input();
+        let shown = self.shown_height();
         self.scene = scene::build(&input);
-        self.scene_panel = self.panel;
-        let (w, h) = (self.px(self.scene.w), self.px(self.scene.h));
+        let to = self.scene.main.h;
+        match self.ease.as_mut() {
+            // Another height than the one it was going to: from where it is. While notifications collapse,
+            // the height moves by itself, and is only followed.
+            Some(e) if (e.to - to).abs() > 0.5 && self.leaving.is_empty() => *e = Ease { from: shown, to, since: Instant::now() },
+            Some(e) => e.to = to,
+            None if is_open_panel(self.hwnd) && self.leaving.is_empty() && shown > 0.0 && (to - shown).abs() > 0.5 && crate::win::animations_on() => {
+                self.ease = Some(Ease { from: shown, to, since: Instant::now() });
+                self.animate_soon();
+            }
+            None => {}
+        }
+        self.put();
+    }
+
+    /// The card's height as it shows now, in DIPs.
+    fn shown_height(&self) -> f32 {
+        self.ease.map_or(self.scene.main.h, |e| e.at())
+    }
+
+    /// Where the panel stands for the height it shows now.
+    fn put(&mut self) {
+        let (w, h) = (self.px(self.scene.w), self.px(self.shown_height()));
         let m = self.px(MARGIN);
         let work = self.work;
         self.origin = match self.edge {
@@ -1004,7 +1260,7 @@ impl View {
         // Never above the screen's top, whatever did not fit.
         self.origin.1 = self.origin.1.max(work.top + m);
         // The open panel's card follows every layout (it shrinks as its last notification goes).
-        if open {
+        if is_open_panel(self.hwnd) {
             self.keep_card();
         }
     }
@@ -1013,7 +1269,7 @@ impl View {
     fn keep_card(&self) {
         let (x, y) = self.origin;
         let card = self.scene.main;
-        let rect = RECT { left: x + self.px(card.x), top: y + self.px(card.y), right: x + self.px(card.right()), bottom: y + self.px(card.bottom()) };
+        let rect = RECT { left: x + self.px(card.x), top: y + self.px(card.y), right: x + self.px(card.right()), bottom: y + self.px(card.y + self.shown_height()) };
         *lock(&super::OPEN_CARD) = Some(rect);
     }
 
@@ -1088,6 +1344,8 @@ impl View {
 
     /// The scene's point under client pixel `(x, y)` of the calendar's window.
     fn scene_point(&self, x: i32, y: i32) -> (f32, f32) {
+        // On its way to its height, the window shows a part of the card.
+        let y = render::source_row(y, self.px(self.shown_height()), self.px(self.scene.main.h), self.px(scene::FOOTER_H));
         (x as f32 / self.scale + self.scene.main.x, y as f32 / self.scale + self.scene.main.y)
     }
 
@@ -1134,6 +1392,31 @@ impl View {
             }))
         };
         match hit {
+            Hit::NetWifi
+            | Hit::NetBluetooth
+            | Hit::NetRow(_)
+            | Hit::NetAct(_)
+            | Hit::NetReveal
+            | Hit::NetList
+            | Hit::NetAll
+            | Hit::NetDevice(_)
+            | Hit::NetAdd
+            | Hit::NetSignIn
+            | Hit::NetLocation
+            | Hit::QuickSettings => return self.act_on_network(hit),
+            // Dragged, not clicked; the box has the keyboard already.
+            Hit::Brightness(_) | Hit::NetField => {}
+            Hit::NightDim => {
+                self.config.batteries.night_dim = !self.config.batteries.night_dim;
+                // The tray keeps it, and dims from now if it is night.
+                crate::tray::post(super::WM_CALENDAR, super::NIGHT, self.config.batteries.night_dim as isize);
+            }
+            Hit::NightLight => {
+                return Some(Box::new(|| {
+                    close();
+                    crate::win::shell_open("ms-settings:nightlight", None);
+                }))
+            }
             // Every group shows in full: its line only lights its clear button.
             Hit::Group(_) => {}
             Hit::DismissGroup(g) => {
@@ -1266,6 +1549,8 @@ impl View {
                     Panel::Calendar => crate::settings::OPEN_CALENDAR,
                     Panel::Notifications => crate::settings::OPEN_NOTIFICATIONS,
                     Panel::Batteries => crate::settings::OPEN_BATTERIES,
+                    // Their buttons' page.
+                    Panel::Network | Panel::Audio => crate::settings::OPEN_TASKBAR,
                 };
                 return Some(Box::new(move || {
                     close();
@@ -1284,6 +1569,8 @@ impl View {
                     Panel::Calendar => "ms-settings:dateandtime",
                     Panel::Notifications => "ms-settings:notifications",
                     Panel::Batteries => batteries::windows_settings(self),
+                    Panel::Network => "ms-settings:network",
+                    Panel::Audio => "ms-settings:sound",
                 };
                 return Some(Box::new(move || {
                     close();
@@ -1335,6 +1622,16 @@ impl View {
 
     /// A character typed while a reply box is open.
     fn type_char(&mut self, c: char) {
+        if std::mem::take(&mut self.key_taken) {
+            return;
+        }
+        if let Some(password) = self.net.password() {
+            // Ctrl+C and Ctrl+X: a password does not go to the clipboard, as in Windows' own boxes.
+            if !matches!(c, '\u{3}' | '\u{18}') && editor::on_char(password, self.hwnd, c) == editor::Outcome::Edited {
+                self.relayout();
+            }
+            return;
+        }
         let Some((_, draft)) = self.draft.as_mut() else { return };
         if editor::on_char(draft, self.hwnd, c) == editor::Outcome::Edited {
             self.relayout();
@@ -1342,6 +1639,19 @@ impl View {
     }
 
     fn key(&mut self, key: VIRTUAL_KEY) -> Option<After> {
+        self.key_taken = false;
+        if let Some(password) = self.net.password() {
+            match editor::on_key(password, self.hwnd, key.0) {
+                editor::Outcome::Edited => {}
+                editor::Outcome::Cancel => {
+                    self.net.close_row();
+                }
+                editor::Outcome::Send => return self.join_with_password(),
+                editor::Outcome::NotMine => return None,
+            }
+            self.relayout();
+            return None;
+        }
         if let Some((id, draft)) = self.draft.as_mut() {
             match editor::on_key(draft, self.hwnd, key.0) {
                 editor::Outcome::Edited => {}
@@ -1360,7 +1670,7 @@ impl View {
         }
         if key == VK_ESCAPE {
             // A step back at a time: the menu, an event's details; then the panel.
-            let stepped = self.menu_for.take().is_some() || self.detail.take().is_some();
+            let stepped = self.menu_for.take().is_some() || self.detail.take().is_some() || self.close_network_row();
             if !stepped {
                 return Some(Box::new(close));
             }
@@ -1375,11 +1685,24 @@ impl View {
             return None;
         }
         if let Some(focus) = self.focus {
+            if let Hit::Brightness(i) = focus {
+                let step = match key {
+                    VK_LEFT | VK_DOWN => -5,
+                    VK_RIGHT | VK_UP => 5,
+                    _ => 0,
+                };
+                if let Some(level) = self.displays.get(i).map(|d| d.level as i32).filter(|_| step != 0) {
+                    self.set_brightness(i, level + step);
+                    return None;
+                }
+            }
             // After the action, the ring goes to what then stands in the same place (the next
             // notification after a dismissal), not back to the top.
             let at = self.tab_order().iter().position(|(_, h)| *h == focus);
             match key {
                 VK_RETURN | VK_SPACE => {
+                    // Its character comes next, and is not for the box this may open.
+                    self.key_taken = true;
                     self.focus = None;
                     self.refocus = at;
                     return self.activate(focus);
@@ -1399,6 +1722,9 @@ impl View {
             if !matches!(focus, Hit::Day(_)) {
                 return None;
             }
+        }
+        if self.panel != Panel::Calendar {
+            return None;
         }
         let day = match key {
             VK_LEFT => self.selected - 1,
@@ -1424,6 +1750,16 @@ impl View {
     fn wheel(&mut self, delta: i32, cx: i32, cy: i32) {
         let notches = delta as f32 / WHEEL_DELTA as f32;
         let (x, y) = self.scene_point(cx, cy);
+        if let Some(Hit::Brightness(i)) = self.scene.hit(x, y) {
+            if let Some(level) = self.displays.get(i).map(|d| d.level as i32) {
+                // As the volume: up is brighter, and a touchpad's small steps add up.
+                let turned = crate::win::volume_delta(delta, crate::win::touchpad_delta(delta)) as f32 / WHEEL_DELTA as f32 * 2.0;
+                let left = self.wheel_left.filter(|(of, _)| *of == i).map_or(0.0, |(_, left)| left) + turned;
+                self.wheel_left = Some((i, left.fract()));
+                self.set_brightness(i, level + left.trunc() as i32);
+            }
+            return;
+        }
         if let Some((_, max)) = self.scene.center_view.filter(|(a, _)| a.contains(x, y)) {
             self.center_scroll = (self.center_scroll - notches * SCROLL_STEP).clamp(0.0, max);
         } else if let Some((_, max)) = self.scene.list_view.filter(|(a, _)| a.contains(x, y)) {
@@ -1488,7 +1824,7 @@ impl View {
     fn tab_order(&self) -> Vec<(R, Hit)> {
         let mut order: Vec<(R, Hit)> = Vec::new();
         for &(r, hit) in &self.scene.order {
-            if !matches!(hit, Hit::Draft(_)) && !order.iter().any(|(_, h)| *h == hit) {
+            if !matches!(hit, Hit::Draft(_) | Hit::NetField) && !order.iter().any(|(_, h)| *h == hit) {
                 order.push((r, hit));
             }
         }
@@ -1553,20 +1889,32 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             track_leave(hwnd);
             let (x, y) = client_xy(lparam);
             with_view(|v| {
+                v.drag_brightness(x, y);
                 let hit = v.hit(x, y);
                 v.set_hover(hit);
+                v.audio_moved(x, y);
             });
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             let (x, y) = client_xy(lparam);
             let inside = with_view(|v| {
-                let (sx, sy) = v.scene_point(x, y);
-                v.pressed = v.hit(x, y);
+                // Only the left button's release acts, or ends a drag.
+                v.pressed = v.hit(x, y).filter(|_| msg == WM_LBUTTONDOWN);
+                if let Some(Hit::Brightness(i)) = v.pressed {
+                    // Held to the slider wherever the pointer goes, until the button is let go of.
+                    v.dragging = Some(i);
+                    let _ = unsafe { SetCapture(v.hwnd) };
+                    v.drag_brightness(x, y);
+                }
                 // The press shows; a tooltip goes (what it says may be about to change).
                 v.show_tip = None;
                 let _ = unsafe { KillTimer(Some(v.hwnd), TIP_TIMER) };
                 v.relayout();
-                v.scene.on_card(sx, sy)
+                if msg == WM_LBUTTONDOWN {
+                    v.audio_pressed(x, y);
+                }
+                // By what shows now, not the scene: mid-change, bare ground is no place on the card.
+                (0..v.px(v.scene.w)).contains(&x) && (0..v.px(v.shown_height())).contains(&y)
             });
             if inside == Some(false) {
                 // A click on the panel's window but off its card closes it.
@@ -1577,8 +1925,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let (x, y) = client_xy(lparam);
             after = with_view(|v| {
                 let pressed = v.pressed.take();
+                if v.dragging.is_some() {
+                    v.drag_brightness(x, y);
+                    v.dragging = None;
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 let hit = v.hit(x, y);
-                let done = pressed.filter(|p| Some(*p) == hit).and_then(|hit| v.activate(hit));
+                let clicked = v.audio_released(x, y);
+                let done = pressed.filter(|p| Some(*p) == hit).and_then(|hit| v.activate(hit)).or(clicked);
                 if done.is_none() {
                     // Released elsewhere (or nothing to do): the press is let go of.
                     v.relayout();
@@ -1587,12 +1941,37 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             })
             .flatten();
         }
+        // Taken away mid-drag (another window came up): the slider stays where it is.
+        WM_CAPTURECHANGED => {
+            with_view(|v| {
+                if v.dragging.take().is_some() {
+                    v.pressed = None;
+                    v.later();
+                }
+                v.audio_capture_lost();
+            });
+        }
+        audio::WM_VOLUME => {
+            // Missed while the view is busy: the card's next tick reads it.
+            with_view(View::audio_volume_moved);
+        }
+        WM_TIMER if wparam.0 == audio::METER_TIMER => {
+            with_view(View::audio_tick);
+        }
+        WM_DATA => follow_data(hwnd),
+        WM_TIMER if wparam.0 == DATA_TIMER => {
+            let _ = unsafe { KillTimer(Some(hwnd), DATA_TIMER) };
+            follow_data(hwnd);
+        }
         WM_MOUSEWHEEL => {
             let delta = (wparam.0 >> 16) as u16 as i16 as i32;
             // The wheel's point is on the screen.
             let mut point = POINT { x: (lparam.0 & 0xFFFF) as u16 as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
             let _ = unsafe { ScreenToClient(hwnd, &mut point) };
-            with_view(|v| v.wheel(delta, point.x, point.y));
+            with_view(|v| match v.panel {
+                Panel::Audio => v.audio_wheel(delta, point.x, point.y),
+                _ => v.wheel(delta, point.x, point.y),
+            });
         }
         WM_KEYDOWN => {
             after = with_view(|v| v.key(VIRTUAL_KEY(wparam.0 as u16))).flatten();
@@ -1622,9 +2001,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 after = Some(Box::new(close));
             }
         }
-        // The reply box's caret blinks while it is open.
+        // The open box's caret blinks while it is open.
         WM_TIMER if wparam.0 == editor::CARET_TIMER => {
-            let open = with_view(|v| v.draft.is_some()).unwrap_or(false);
+            let open = with_view(View::typing).unwrap_or(false);
             if editor::caret_tick(hwnd, open) {
                 with_view(View::relayout);
             }
@@ -1643,13 +2022,24 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 v.settle();
             });
         }
-        WM_TIMER if wparam.0 == ANIM_TIMER => {
-            if !with_view(View::step).unwrap_or(false) {
-                let _ = unsafe { KillTimer(Some(hwnd), ANIM_TIMER) };
+        WM_FRAME => {
+            FRAME_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(feature = "dev")]
+            let began = Instant::now();
+            // The view busy (a call in it let messages through): this frame is missed, not the rest.
+            let more = with_view(View::step).unwrap_or_else(is_open);
+            #[cfg(feature = "dev")]
+            pace::frame(began, more, &format!("{:?}", with_view(|v| v.panel)));
+            if !more {
+                FRAMES_FOR.store(0, std::sync::atomic::Ordering::SeqCst);
             }
         }
         WM_TIMER if wparam.0 == REFRESH_TIMER => {
             with_view(|v| {
+                if v.panel == Panel::Network {
+                    // Networks come and go: looked for again while the card shows them.
+                    crate::network::scan();
+                }
                 v.quiet = super::focus::active();
                 v.relayout();
             });
@@ -1670,19 +2060,25 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             // Left the card: no hover (unless the pointer is back on it already).
             let under = unsafe { GetAncestor(WindowFromPoint(cursor()), GA_ROOT) };
             if under != hwnd {
-                with_view(|v| v.set_hover(None));
+                with_view(|v| {
+                    v.set_hover(None);
+                    v.audio_left();
+                });
             }
         }
         // The open panel's (not one drawn ahead, [`prewarm`]).
         WM_DESTROY if is_open_panel(hwnd) => {
-            flags(|f| {
-                f.open.set(0);
-                f.closed_at.set(Some(Instant::now()));
-            });
+            OPEN_WINDOW.store(0, std::sync::atomic::Ordering::SeqCst);
+            FRAMES_FOR.store(0, std::sync::atomic::Ordering::SeqCst);
+            flags(|f| f.open.set(0));
             super::notifications::set_watching(false);
+            crate::brightness::close();
+            crate::network::close();
             *lock(&super::OPEN_CARD) = None;
+            banner::panel_changed();
             crate::taskbar::notify_panel(tap_proto::OPEN_NONE);
             if let Some(v) = VIEW.with(|cell| cell.borrow_mut().take()) {
+                flags(|f| f.closed_at.set(Some((Instant::now(), v.panel))));
                 // Drafts of notifications still waiting, for the next open.
                 if let Some((id, editor)) = &v.draft {
                     drafts::keep(*id, editor.text());
@@ -1740,6 +2136,49 @@ pub fn snapshot(config: &Config, dir: &std::path::Path) {
         view.place();
         view.draw_frame();
         let path = dir.join(format!("calendar-{name}.png"));
+        let saved = view.gfx.borrow().save_png(&path);
+        match saved {
+            Ok(()) => println!("calendar: drew {}", path.display()),
+            Err(e) => eprintln!("calendar: could not save {} ({e:#})", path.display()),
+        }
+    }
+    // The audio, on this PC's devices: as it is, then with made-up players and apps.
+    for (name, made_up) in [("audio", false), ("sound", true)] {
+        let Ok(mut view) = make(config, Panel::Audio, true) else { return };
+        view.follow_audio();
+        if let Some(audio) = view.audio.as_mut().filter(|_| made_up) {
+            audio.sample();
+        }
+        view.place();
+        view.draw_frame();
+        let path = dir.join(format!("card-{name}.png"));
+        match view.save_whole(&path) {
+            Ok(()) => println!("calendar: drew {}", path.display()),
+            Err(e) => eprintln!("calendar: could not save {} ({e:#})", path.display()),
+        }
+    }
+    // The other cards, on made-up displays, networks, devices and notifications.
+    let display = |id: &str, internal, level| crate::brightness::Display { id: id.into(), name: id.into(), internal, level };
+    let (built_in, other) = (display("internal", true, 70), display("DELL U2723QE", false, 35));
+    batteries::sample();
+    for (name, panel, displays) in [
+        ("batteries", Panel::Batteries, vec![built_in.clone(), other]),
+        ("light", Panel::Batteries, vec![built_in]),
+        ("network", Panel::Network, Vec::new()),
+        ("network-unasked", Panel::Network, Vec::new()),
+        ("notifications", Panel::Notifications, Vec::new()),
+        ("empty", Panel::Notifications, Vec::new()),
+    ] {
+        let Ok(mut view) = make(config, panel, true) else { return };
+        view.reload();
+        view.config.batteries.night_dim = displays.len() == 1;
+        view.displays = displays;
+        view.net = network::sample(name != "network-unasked");
+        view.toasts = if name == "notifications" { super::notifications::sample() } else { Vec::new() };
+        view.quiet = name == "empty";
+        view.place();
+        view.draw_frame();
+        let path = dir.join(format!("card-{name}.png"));
         let saved = view.gfx.borrow().save_png(&path);
         match saved {
             Ok(()) => println!("calendar: drew {}", path.display()),

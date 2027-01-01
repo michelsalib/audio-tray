@@ -106,7 +106,7 @@ pub fn icons() -> Vec<u64> {
 /// The battery's icon view in `section`: the one holding a battery content class; failing that,
 /// the one drawn with unnamed text blocks (measured on 26300: network and volume draw their glyphs
 /// in `InnerTextBlock`s, the battery in two unnamed ones, outline and fill).
-fn battery_of(section: u64) -> Option<u64> {
+pub(crate) fn battery_of(section: u64) -> Option<u64> {
     let views: Vec<u64> = descendants(section).into_iter().filter(|h| tree::type_of(*h).as_deref() == Some(ICON)).collect();
     let by_class = views.iter().copied().find(|v| descendants(*v).iter().any(|d| tree::type_of(*d).is_some_and(|t| t.contains("Battery"))));
     by_class.or_else(|| {
@@ -190,7 +190,16 @@ struct Split {
     plate_pad: f64,
     /// The plate's border width, which the battery's plate copies.
     edge: f64,
+    /// The battery's own margin before, and how far left of it [`tighten`] has it now.
+    icon_margin: Thickness,
+    pulled: f64,
 }
+
+/// The room between the network's icon and the battery's, in DIPs: about what Windows leaves between
+/// two icons it shows.
+const ICON_GAP: f64 = 5.0;
+/// The most the battery is pulled left: more than a hidden icon leaves is a measure gone wrong.
+const PULL_MAX: f64 = 12.0;
 
 static SPLIT: Mutex<Vec<Split>> = Mutex::new(Vec::new());
 /// Sections whose button could not be split (missing parts, an unexpected layout): left whole.
@@ -263,7 +272,11 @@ unsafe fn split(diagnostics: &xamlom::IXamlDiagnostics, section: u64, icon: u64)
     // Filled and faded as the shell's plate is.
     crate::part::dress_like_plate(diagnostics, plate, &[grid]);
     crate::part::watch_plate(diagnostics, plate, "battery: the plate callback", relight_from_plate);
-    crate::lock(&SPLIT).push(Split { section, plate, icon, grid: saved, plate_margin: margin, plate_pad, edge });
+    let mut icon_margin = Thickness::default();
+    if let Some(framework) = xaml::element::<crate::winrt::IFrameworkElement>(diagnostics, icon) {
+        let _ = framework.get_Margin(&mut icon_margin);
+    }
+    crate::lock(&SPLIT).push(Split { section, plate, icon, grid: saved, plate_margin: margin, plate_pad, edge, icon_margin, pulled: 0.0 });
     // Lit from where the pointer is across the button, so its strips go to the nearest plate.
     crate::lock(&WIRED_SECTIONS).retain(|h| tree::type_of(*h).is_some());
     if !crate::lock(&WIRED_SECTIONS).contains(&section) {
@@ -335,6 +348,49 @@ unsafe fn light(diagnostics: &xamlom::IXamlDiagnostics) {
     }
 }
 
+/// How far left the battery goes to sit [`ICON_GAP`] after the network, `gap` apart now with `pulled`
+/// already taken off.
+fn pull_for(gap: f64, pulled: f64) -> f64 {
+    (pulled + gap - ICON_GAP).clamp(0.0, PULL_MAX)
+}
+
+/// Close the hole the hidden volume icon leaves before the battery: collapsed, it still gets the
+/// room between two icons. Back where the shell had it when the volume shows. Once a sweep, never
+/// twice in a row: it is worked out from where the last layout put the two.
+///
+/// # Safety
+/// XAML UI thread only.
+pub unsafe fn tighten(diagnostics: &xamlom::IXamlDiagnostics) {
+    if !crate::live() {
+        return;
+    }
+    // Out of the lock: the network's measures ask whether the button is split.
+    let splits: Vec<(u64, u64, Thickness, f64)> = crate::lock(&SPLIT).iter().map(|s| (s.section, s.icon, s.icon_margin, s.pulled)).collect();
+    let mut moved = false;
+    for (section, icon, margin, pulled) in splits {
+        let wanted = match (crate::network::ends_alone(diagnostics, section), offset_in(diagnostics, icon, section)) {
+            (Some(end), Some(x)) => pull_for(x - end, pulled),
+            _ => 0.0,
+        };
+        if (wanted - pulled).abs() < 0.5 {
+            continue;
+        }
+        let Some(framework) = xaml::element::<crate::winrt::IFrameworkElement>(diagnostics, icon) else { continue };
+        if framework.put_Margin(Thickness { left: margin.left - wanted, ..margin }).is_err() {
+            continue;
+        }
+        if let Some(split) = crate::lock(&SPLIT).iter_mut().find(|s| s.icon == icon) {
+            split.pulled = wanted;
+        }
+        logf!("battery: {wanted:.1} closer to the network (was {pulled:.1})");
+        moved = true;
+    }
+    if moved {
+        // The icons moved: the rects the app keeps are out of date.
+        crate::ipc::forget_part_rects();
+    }
+}
+
 /// Whether `icon`'s button is split: then the button's pointer handlers light it, not the icon's.
 pub fn is_split(icon: u64) -> bool {
     crate::lock(&SPLIT).iter().any(|s| s.icon == icon)
@@ -388,6 +444,9 @@ unsafe fn put_back(diagnostics: &xamlom::IXamlDiagnostics, split: &Split) {
     if let Some(framework) = xaml::element::<IFrameworkElement>(diagnostics, split.plate) {
         let _ = framework.put_Margin(split.plate_margin);
     }
+    if let Some(framework) = xaml::element::<IFrameworkElement>(diagnostics, split.icon).filter(|_| split.pulled > 0.0) {
+        let _ = framework.put_Margin(split.icon_margin);
+    }
     crate::part::restore_grid(diagnostics, &split.grid);
 }
 
@@ -396,7 +455,8 @@ unsafe fn put_back(diagnostics: &xamlom::IXamlDiagnostics, split: &Split) {
 /// # Safety
 /// XAML UI thread only.
 pub unsafe fn restore(diagnostics: &xamlom::IXamlDiagnostics) {
-    for split in std::mem::take(&mut *crate::lock(&SPLIT)) {
+    let splits = std::mem::take(&mut *crate::lock(&SPLIT));
+    for split in splits {
         put_back(diagnostics, &split);
     }
     UNSPLITTABLE.clear();
@@ -453,7 +513,7 @@ pub fn set_look(data: &str) {
 ///
 /// # Safety
 /// XAML UI thread only.
-unsafe fn apply_look(diagnostics: &xamlom::IXamlDiagnostics) {
+pub(crate) unsafe fn apply_look(diagnostics: &xamlom::IXamlDiagnostics) {
     if !ENABLED.load(Ordering::SeqCst) || !crate::live() {
         return;
     }
@@ -466,6 +526,12 @@ unsafe fn apply_look(diagnostics: &xamlom::IXamlDiagnostics) {
             set_tip(diagnostics, icon, &wanted.tip);
         }
         if let Some(grid) = named(icon, INNER_GRID) {
+            // The style's own picture says the level, and the low dot with it.
+            let picture = crate::skin::picture(crate::skin::Part::Battery);
+            if picture.is_some() {
+                crate::skin::wear_picture(diagnostics, grid, WHO, picture.as_ref());
+                continue;
+            }
             show_badge(diagnostics, grid, wanted.badge.as_ref().map(|(p, s)| (p.as_str(), *s)));
         }
     }
@@ -552,3 +618,19 @@ unsafe fn show_badge(diagnostics: &xamlom::IXamlDiagnostics, grid: u64, image: O
 /// How far the low dot's middle sits from the grid's middle, in DIPs (negative is up): about the
 /// battery glyph's top edge, which is ~10 DIPs tall.
 const BATTERY_DOT_DROP: f64 = -6.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_battery_settles_one_gap_after_the_network() {
+        // Worked out again once the layout has followed, it stays.
+        let pulled = pull_for(10.0, 0.0);
+        assert_eq!(pulled, 5.0);
+        assert_eq!(pull_for(10.0 - pulled, pulled), pulled);
+        // Already close: left alone. A wild measure: bounded.
+        assert_eq!(pull_for(4.0, 0.0), 0.0);
+        assert_eq!(pull_for(90.0, 0.0), PULL_MAX);
+    }
+}

@@ -9,6 +9,7 @@
 //! with `RPC_E_WRONG_THREAD`.
 
 use crate::log::logf;
+use crate::skin::{Strip, StripSkin};
 use crate::winrt::{
     IAutomationPropertiesStatics, IContentPresenter, IDependencyObject, IFrameworkElement,
     IUIElement, AUTOMATION_PROPERTIES, VISIBILITY_COLLAPSED,
@@ -27,13 +28,13 @@ const GLYPH_MIC_OFF: char = '\u{EC54}';
 const MUTED_TINT: &str = "#E8836A";
 
 /// The recording dot, as fractions of the glyph box: disc radius, ring width, centre.
-/// Must stay in step with `audio_tray::flyout::theme`'s `REC_*` (same badge on the same glyph).
+/// Must stay in step with `audio_tray::theme`'s `REC_*` (same badge on the same glyph).
 const REC_R: f64 = 0.15;
 const REC_BORDER: f64 = 0.05;
 const REC_CX: f64 = 0.87;
 const REC_CY: f64 = 0.14;
 
-/// The dot's fill: `audio_tray::flyout::theme::RECORDING`, opaque.
+/// The dot's fill: `audio_tray::theme::RECORDING`, opaque.
 const RECORDING_FILL: &str = "#FFE81123";
 
 /// The ring: always white, since the accent behind it is the user's and may not contrast with red.
@@ -79,9 +80,23 @@ pub const PART_ICONS: &str = "Icons";
 const REST_OPACITY_ACCENT: f64 = 0.72;
 
 /// Opacity of a segment's resting icons, for the strip as configured.
-pub fn rest_opacity(accent: Option<[u8; 3]>) -> f64 {
-    if accent.is_some() { REST_OPACITY_ACCENT } else { 1.0 }
+pub fn rest_opacity(accent: Option<[u8; 3]>, kind: Strip) -> f64 {
+    if accent.is_some() && kind == Strip::Pill { REST_OPACITY_ACCENT } else { 1.0 }
 }
+
+/// `x:Name`s of the capsule filled to the volume and its figures ([`Strip::Level`]).
+pub const LEVEL: &str = "AudioTrayLevel";
+pub const LEVEL_TEXT: &str = "AudioTrayLevelText";
+/// The capsule's size (the app's hook knows where it ends: `STRIP_SPLIT`), and the height of the strip
+/// that has it.
+const LEVEL_W: u32 = 58;
+const LEVEL_H: u32 = 24;
+const LEVEL_STRIP_H: u32 = 40;
+/// The bare input's button beside the capsule, and the room before it. Narrower than a pill's half, and
+/// with no margin after it: the Quick Settings button pads its first icon, and the two added up to a
+/// hole between the microphone and the network. (The hook's `STRIP_SPLIT` counts these too.)
+const LEVEL_IN_W: u32 = 26;
+const LEVEL_IN_GAP: u32 = 3;
 
 /// The `x:Name` of a segment's lifted copy.
 pub fn lifted(segment: &str) -> String {
@@ -383,12 +398,15 @@ mod tests {
     /// or without a pill — otherwise every restyle falls back to a rebuild.
     #[test]
     fn the_markup_names_every_part_a_restyle_needs() {
-        for accent in [None, Some([0x20, 0x40, 0x60])] {
-            let markup = strip_markup(StripState { accent, ..StripState::default() });
+        let accent = Some([0x20, 0x40, 0x60]);
+        for (accent, kind) in [(None, Strip::Pill), (accent, Strip::Pill), (accent, Strip::Level)] {
+            let skin = StripSkin { kind, ink: "#FF000000".into(), ..Default::default() };
+            let markup = strip_markup(StripState { accent, ..StripState::default() }, &skin, Some(40));
+            assert_eq!(markup.contains(LEVEL_TEXT), kind == Strip::Level);
             for segment in [SEGMENT_OUT.to_string(), lifted(SEGMENT_OUT), SEGMENT_IN.to_string(), lifted(SEGMENT_IN)] {
                 for part in [PART_GLYPH, PART_MUTED, PART_WIRELESS, PART_ROUND, PART_REC, PART_ICONS] {
                     let name = format!(r#"x:Name="{segment}{part}""#);
-                    assert_eq!(markup.matches(&name).count(), 1, "{name} with accent {accent:?}");
+                    assert_eq!(markup.matches(&name).count(), 1, "{name} with accent {accent:?}, {kind:?}");
                 }
             }
         }
@@ -406,6 +424,12 @@ mod tests {
                 assert!(vector_icon(s.glyph).is_none());
             }
         }
+    }
+
+    /// The live style's narrower input button holds the lifted icon and its recording dot unclipped.
+    #[test]
+    fn the_lifted_icon_fits_the_bare_input() {
+        assert!(badge_geometry(f64::from(GLYPH_LIFT_PX)).grid <= f64::from(LEVEL_IN_W));
     }
 
     /// Equal padding must not shift the badge relative to the glyph centre.
@@ -445,11 +469,12 @@ fn segment_icons(
     muted: bool,
     recording: bool,
     opacity: f64,
+    muted_tint: &str,
 ) -> String {
     let show = shown(glyph, muted, recording);
     let icons = [
         icon_markup(show.glyph, size, base, &format!("{name}{PART_GLYPH}"), show.font),
-        icon_markup(muted_glyph, size, Some(MUTED_TINT), &format!("{name}{PART_MUTED}"), show.muted),
+        icon_markup(muted_glyph, size, Some(muted_tint), &format!("{name}{PART_MUTED}"), show.muted),
         icon_markup(EARBUDS_WIRELESS, size, base, &format!("{name}{PART_WIRELESS}"), show.wireless),
         icon_markup(EARBUDS_ROUND, size, base, &format!("{name}{PART_ROUND}"), show.round),
     ]
@@ -513,9 +538,12 @@ pub unsafe fn restyle_in_place(diagnostics: &IXamlDiagnostics, state: StripState
 ///
 /// The root declares its own `xmlns` (standalone parse). Without a pill, unmuted glyphs set
 /// no `Foreground` and so follow the taskbar's theme brush.
-fn strip_markup(state: StripState) -> String {
+fn strip_markup(state: StripState, skin: &StripSkin, level: Option<u8>) -> String {
+    if skin.kind == Strip::Level {
+        return level_markup(state, skin, level);
+    }
     let base = state.accent.map(|rgb| on_accent(rgb, state.accent_alpha));
-    let rest = rest_opacity(state.accent);
+    let rest = rest_opacity(state.accent, Strip::Pill);
     let segment = |name: &str,
                    glyph: char,
                    muted_glyph: char,
@@ -530,8 +558,8 @@ fn strip_markup(state: StripState) -> String {
 {}
 {}
     </Grid>"##,
-            segment_icons(name, glyph, muted_glyph, size, base, muted, recording, rest),
-            segment_icons(&lifted(name), glyph, muted_glyph, GLYPH_LIFT_PX, base, muted, recording, 0.0)
+            segment_icons(name, glyph, muted_glyph, size, base, muted, recording, rest, MUTED_TINT),
+            segment_icons(&lifted(name), glyph, muted_glyph, GLYPH_LIFT_PX, base, muted, recording, 0.0, MUTED_TINT)
         )
     };
 
@@ -585,6 +613,51 @@ fn strip_markup(state: StripState) -> String {
 </StackPanel>"#
         ),
     }
+}
+
+/// The strip in the live style: the output a capsule filled to the volume with its figures, the input
+/// bare. Their icons are the pill's own, so a restyle and the hover work the same.
+fn level_markup(state: StripState, skin: &StripSkin, level: Option<u8>) -> String {
+    let icons = |name: &str, glyph: char, muted_glyph: char, muted: bool, recording: bool, ink: &str| {
+        // On the capsule's fill the warm tint would not be read: the glyph alone says muted.
+        let muted_tint = if ink != skin.ink { ink } else { MUTED_TINT };
+        format!(
+            "{}\n{}",
+            segment_icons(name, glyph, muted_glyph, GLYPH_PX, Some(ink), muted, recording, rest_opacity(state.accent, skin.kind), muted_tint),
+            segment_icons(&lifted(name), glyph, muted_glyph, GLYPH_LIFT_PX, Some(ink), muted, recording, 0.0, muted_tint)
+        )
+    };
+    // The capsule: its fill the volume, the icon and the figures on it.
+    let output = format!(
+        r#"    <Grid x:Name="{SEGMENT_OUT}" Width="{LEVEL_W}" Background="Transparent">
+      <Border x:Name="{LEVEL}" Height="{LEVEL_H}" CornerRadius="{}" VerticalAlignment="Center"><Border.Background>{}</Border.Background></Border>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="5,0,0,0">
+        <Grid Width="24">
+{}
+        </Grid>
+        <TextBlock x:Name="{LEVEL_TEXT}" Text="{}" FontSize="11" Foreground="{}" Width="26" TextAlignment="Center" VerticalAlignment="Center"/>
+      </StackPanel>
+    </Grid>"#,
+        LEVEL_H / 2,
+        crate::skin::level_brush(skin, level),
+        icons(SEGMENT_OUT, state.output_glyph, GLYPH_MUTE, state.output_muted, false, &skin.text),
+        crate::skin::level_text(level),
+        skin.text,
+    );
+    format!(
+        r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="{XAML_NS_X}"
+        AutomationProperties.Name="{STRIP_NAME}"
+        Height="{LEVEL_STRIP_H}" Margin="{PILL_MARGIN},0,0,0" VerticalAlignment="Center">
+  <StackPanel Orientation="Horizontal">
+{output}
+    <Grid x:Name="{SEGMENT_IN}" Width="{LEVEL_IN_W}" Margin="{LEVEL_IN_GAP},0,0,0" Background="Transparent">
+{}
+    </Grid>
+  </StackPanel>
+</Border>"#,
+        icons(SEGMENT_IN, state.input_glyph, GLYPH_MIC_OFF, state.input_muted, state.input_recording, &skin.ink)
+    )
 }
 
 fn parse_rgb(value: &str) -> Option<[u8; 3]> {
@@ -685,7 +758,7 @@ pub unsafe fn set_chevron_content(
     presenter: InstanceHandle,
     state: StripState,
 ) -> bool {
-    let Some(content) = load_xaml(&strip_markup(state)) else {
+    let Some(content) = load_xaml(&strip_markup(state, &crate::skin::strip(), crate::skin::level())) else {
         return false;
     };
     logf!(

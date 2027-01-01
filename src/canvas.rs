@@ -38,6 +38,12 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Set every pixel to a straight-alpha colour, whatever was there.
+    pub(crate) fn fill(&mut self, col: [u8; 3], alpha: f32) {
+        let px = [col[0], col[1], col[2], (alpha.clamp(0.0, 1.0) * 255.0).round() as u8];
+        self.buf.as_chunks_mut::<4>().0.fill(px);
+    }
+
     /// Source-over blend of a straight-alpha colour into the buffer.
     fn blend(&mut self, x: i32, y: i32, col: [u8; 3], a: f32) {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
@@ -48,6 +54,11 @@ impl<'a> Canvas<'a> {
             return;
         }
         let idx = ((y * self.w + x) * 4) as usize;
+        if sa >= 1.0 {
+            // Nothing of what was there shows.
+            self.buf[idx..idx + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+            return;
+        }
         let da = self.buf[idx + 3] as f32 / 255.0;
         let out_a = sa + da * (1.0 - sa);
         if out_a <= 0.0 {
@@ -65,17 +76,6 @@ impl<'a> Canvas<'a> {
     /// Fill a rounded rectangle (SDF-based, anti-aliased at the edge) with a straight-alpha
     /// colour. `r` is clamped to half the smaller side.
     pub(crate) fn fill_round_rect(&mut self, rect: Rect, r: f32, col: [u8; 3], alpha: f32) {
-        self.fill_rounded(rect, r, col, alpha, false);
-    }
-
-    /// Fill a rectangle with only its bottom corners rounded (a strip closing a rounded panel).
-    pub(crate) fn fill_round_rect_bottom(&mut self, rect: Rect, r: f32, col: [u8; 3], alpha: f32) {
-        self.fill_rounded(rect, r, col, alpha, true);
-    }
-
-    /// The rounded-rectangle SDF both fills share. `bottom_only` drops the vertical mirror and
-    /// intersects with the half-plane below the top edge to restore that boundary.
-    fn fill_rounded(&mut self, rect: Rect, r: f32, col: [u8; 3], alpha: f32, bottom_only: bool) {
         let Rect { x0, y0, x1, y1 } = rect;
         let cx = (x0 + x1) / 2.0;
         let cy = (y0 + y1) / 2.0;
@@ -88,13 +88,9 @@ impl<'a> Canvas<'a> {
                 let py = y as f32 + 0.5;
                 let qx = (px - cx).abs() - (hx - r);
                 let dy = py - cy;
-                let qy = if bottom_only { dy } else { dy.abs() } - (hy - r);
-                let outside = qx.max(0.0).hypot(qy.max(0.0));
-                let inside = qx.max(qy).min(0.0);
-                let mut sd = outside + inside - r;
-                if bottom_only {
-                    sd = sd.max(y0 - py);
-                }
+                let qy = dy.abs() - (hy - r);
+                // The distance to the edge; only a corner needs the root.
+                let sd = if qx > 0.0 && qy > 0.0 { qx.hypot(qy) } else { qx.max(qy) } - r;
                 let cov = (0.5 - sd).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend(x, y, col, alpha * cov);
@@ -250,6 +246,18 @@ mod tests {
 
     fn segoe() -> FontVec {
         FontVec::try_from_vec(std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").expect("Segoe UI")).unwrap()
+    }
+
+    /// The ground filled at once is the one a rectangle over nothing paints.
+    #[test]
+    fn a_filled_ground_is_the_rectangle_it_replaces() {
+        let (w, h) = (7, 5);
+        for alpha in [1.0, 0.9, 0.5] {
+            let (mut filled, mut painted) = (vec![9u8; w * h * 4], vec![0u8; w * h * 4]);
+            Canvas::new(&mut filled, w as i32, h as i32).fill([32, 33, 201], alpha);
+            Canvas::new(&mut painted, w as i32, h as i32).fill_round_rect(Rect::new(0.0, 0.0, w as f32, h as f32), 0.0, [32, 33, 201], alpha);
+            assert_eq!(filled, painted, "at {alpha}");
+        }
     }
 
     /// What Segoe UI lacks is drawn from a fallback, not as a box.

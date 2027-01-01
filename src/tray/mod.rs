@@ -4,16 +4,15 @@
 //! **One window, one procedure.** The TAP, the endpoint and microphone watchers, the music feed,
 //! the wheel hook and tray-icon's click handler all post to the receiver window
 //! ([`crate::taskbar::create_receiver`]); [`wndproc`] queues each message and [`drain`] handles
-//! them, so any pump that dispatches (this loop or the flyout's modal one) delivers them.
+//! them, so any pump that dispatches (this loop or a menu's modal one) delivers them.
 //!
 //! **Re-entrancy.** An STA pumps during outgoing COM calls, so a message can arrive while a
 //! handler is running. Handlers never run nested: a nested arrival only queues, and the outer
-//! [`drain`] picks it up. The flyout is the one deliberate exception ([`open_flyout`]): no state
-//! is borrowed across its modal loop, so draining is re-enabled for it, and [`next_message`] holds
-//! back what has to wait for it to close.
+//! [`drain`] picks it up. A right-click menu is the one deliberate exception ([`clicks::popup_menu`]): no
+//! state is borrowed across its modal loop, so draining is re-enabled for it.
 //!
-//! Left click on a strip segment opens the flyout ([`clicks::on_action`]), as does a right click or
-//! either click on the plain icon when there is no strip; a middle click mutes that endpoint or
+//! Left click on a strip segment opens the audio panel ([`clicks::on_action`]), as does one
+//! on the plain icon when there is no strip; a middle click mutes that endpoint or
 //! switches it to its next device, as `[strip] middle_click` says ([`clicks::on_middle_click`]).
 //! Scrolling a button changes that endpoint's volume: the wheel through [`hook`], a precision
 //! touchpad through the TAP, both as [`WM_TASKBAR_SCROLL`]; the level is shown by [`crate::osd`].
@@ -26,6 +25,7 @@ mod clicks;
 pub(crate) mod endpoints;
 mod hook;
 mod icon;
+pub(crate) mod look;
 mod messages;
 pub(crate) mod battery;
 
@@ -34,7 +34,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use tray_icon::{TrayIcon, TrayIconEvent};
@@ -44,7 +44,6 @@ use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PostMessageW, Post
 use crate::audio::wasapi::WasapiBackend;
 use crate::audio::{mic, notify, sessions, Flow};
 use crate::config::Config;
-use crate::flyout;
 use crate::osd::Osd;
 use crate::taskbar::{self, Action, StripIcons, WM_MUSIC_PROGRESS, WM_TASKBAR_ACTION, WM_TASKBAR_RESTARTED, WM_TASKBAR_SCROLL};
 
@@ -62,10 +61,6 @@ pub(crate) const SCROLL_STEP: f32 = 0.02;
 
 /// How long a burst of notifications has to settle before the closed panel is drawn ahead.
 const PREWARM_AFTER_MS: u32 = 2000;
-
-/// After the flyout closes, ignore clicks for this long: the dismissing click's release half
-/// arrives as a strip `Tapped` or tray-icon click after the panel has gone.
-const SETTLE: Duration = Duration::from_millis(350);
 
 /// The message window, for producers on other threads.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -159,8 +154,6 @@ struct Tray {
     strip: Option<StripIcons>,
     /// Dropping it tears the music feature down; see [`run`]'s teardown.
     music: Option<crate::music::Handle>,
-    reopen_guard: Instant,
-    flyout_open: bool,
     scroll: ScrollTotals,
     /// Volume/mute subscriptions on the current default output and input, with the mute last
     /// seen: a mute toggled outside the app (a media key) must reach the icon and the strip.
@@ -180,6 +173,7 @@ struct Tray {
     tooltip_device: String,
     /// The batteries' icon on the taskbar: Windows' own, or Audio Tray's.
     battery: battery::BatteryIcons,
+    look: look::IconLook,
     /// The song last announced (player, title) and the cover it went up with: a cover arriving
     /// after its title reaches the glance still showing.
     announced: Option<Announced>,
@@ -297,6 +291,7 @@ pub fn run(backend: WasapiBackend, settings: bool) -> Result<()> {
     }
     // Windows says when the charge, the power source or the energy saver changes.
     crate::batteries::watch_power(window);
+    crate::brightness::follow_night(config.batteries.night());
     let integrations = config.clone();
 
     TRAY.with(|cell| {
@@ -307,8 +302,6 @@ pub fn run(backend: WasapiBackend, settings: bool) -> Result<()> {
             osd: Osd::new(Some(window)),
             strip: None,
             music,
-            reopen_guard: Instant::now(),
-            flyout_open: false,
             scroll: ScrollTotals::default(),
             mute_watches: Vec::new(),
             mute_pending: std::sync::Arc::new(AtomicBool::new(false)),
@@ -318,6 +311,7 @@ pub fn run(backend: WasapiBackend, settings: bool) -> Result<()> {
             batteries,
             tooltip_device: String::new(),
             battery: battery::BatteryIcons::default(),
+            look: look::IconLook::default(),
             announced: None,
         })
     });
@@ -365,6 +359,7 @@ fn follow_config(before: Option<&Config>, now: &Config) {
     hook::set_clock_taken(now.calendar.enabled, now.calendar.bell);
     hook::set_bell_middle_taken(clicks::bell_middle_taken(now));
     hook::set_battery_taken(now.uses_windows_battery_icon());
+    hook::set_network_taken(now.uses_windows_network_icon());
     use crate::calendar::{handed_over, merges_notices};
     if merges_notices(now) && !before.is_some_and(merges_notices) {
         crate::calendar::show_bell();
@@ -410,6 +405,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         hook::set_battery_hover(over);
         if over {
             // Where it is, so a press beside it is never taken.
+            hook::measure_parts();
+        }
+        return LRESULT(0);
+    }
+    if msg == tap_proto::WM_TASKBAR_NETWORK_HOVER {
+        hook::set_network_hover(wparam.0 != 0);
+        if wparam.0 != 0 {
             hook::measure_parts();
         }
         return LRESULT(0);
@@ -465,20 +467,9 @@ fn drain() {
     DRAINING.with(|draining| draining.set(false));
 }
 
-/// Whether a message has to wait for the flyout to close: a refresh would race the flyout's own
-/// copy of the config, and re-injecting after an Explorer restart is best done with it gone.
-fn waits_for_flyout(message: u32) -> bool {
-    matches!(message, notify::WM_AUDIO_REFRESH | WM_TASKBAR_RESTARTED | crate::settings::WM_SETTINGS)
-}
-
-/// The oldest queued message that may run now.
+/// The oldest queued message.
 fn next_message() -> Option<Queued> {
-    let flyout_open = with_tray(|tray| tray.flyout_open).unwrap_or(false);
-    INBOX.with(|inbox| {
-        let mut inbox = inbox.borrow_mut();
-        let at = inbox.iter().position(|queued| !(flyout_open && waits_for_flyout(queued.message)))?;
-        inbox.remove(at)
-    })
+    INBOX.with(|inbox| inbox.borrow_mut().pop_front())
 }
 
 fn handle(msg: Queued) {
@@ -539,6 +530,17 @@ fn handle(msg: Queued) {
                 crate::settings::sync(&tray.config);
             });
         }
+        crate::calendar::WM_CALENDAR if msg.wparam == crate::calendar::NIGHT => {
+            with_tray(|tray| {
+                let before = tray.config.batteries.clone();
+                tray.config.batteries.night_dim = msg.lparam != 0;
+                if let Err(e) = tray.config.save() {
+                    eprintln!("brightness: could not keep the night's dimming ({e:#})");
+                }
+                tray.configure_batteries(&before);
+                crate::settings::sync(&tray.config);
+            });
+        }
         crate::calendar::WM_CALENDAR if msg.wparam == crate::calendar::NOTIFICATIONS => {
             if let Some(config) = with_tray(|tray| tray.config.clone()) {
                 crate::calendar::notifications_changed(&config);
@@ -564,15 +566,15 @@ fn handle(msg: Queued) {
                     hook::set_battery_taken(tray.config.uses_windows_battery_icon());
                     tray.apply_tooltip();
                 }
-                tray.battery.sync(&tray.config, &tray.hub.batteries);
+                tray.sync_icons();
             });
         }
         WM_BATTERY_SYNC => {
-            with_tray(|tray| tray.battery.sync(&tray.config, &tray.hub.batteries));
+            with_tray(|tray| tray.sync_icons());
         }
         WM_TIMER if msg.wparam == BATTERY_RETRY_TIMER => {
             kill_timer(BATTERY_RETRY_TIMER);
-            with_tray(|tray| tray.battery.sync(&tray.config, &tray.hub.batteries));
+            with_tray(|tray| tray.sync_icons());
         }
         WM_TIMER if msg.wparam == PREWARM_TIMER => {
             kill_timer(PREWARM_TIMER);
@@ -621,7 +623,7 @@ fn handle(msg: Queued) {
                 clicks::on_action(action);
             }
         }
-        WM_TRAY_CLICK => clicks::on_tray_click(msg.wparam, msg.lparam),
+        WM_TRAY_CLICK => clicks::on_tray_click(msg.wparam),
         WM_STRIP_MIDDLE => clicks::on_middle_click(taskbar::flow_from_code(msg.wparam)),
         WM_BELL_MIDDLE => clicks::on_bell_middle_click(),
         WM_TASKBAR_RESTARTED => {
@@ -633,56 +635,18 @@ fn handle(msg: Queued) {
     }
 }
 
-/// Show the flyout and apply its outcome.
-///
-/// No tray state is borrowed while it runs: it gets its own handle on the backend and a copy of
-/// the config, adopted back when it closes. Draining is re-enabled for its modal loop, so the
-/// microphone dot, scrolls and the progress bar stay live; refreshes wait for it (see
-/// [`waits_for_flyout`]) and clicks are dropped (`clicks::click_allowed`).
-fn open_flyout(anchor: Option<flyout::Anchor>) {
-    // One flyout at a time: the calendar goes before the panel takes the mouse.
-    crate::calendar::close();
-    let opened = with_tray(|tray| {
-        if tray.flyout_open {
-            return None;
-        }
-        tray.flyout_open = true;
+/// Open `panel`, close it if it is the one open, or turn the open panel into it.
+fn open_panel(panel: crate::calendar::Panel) {
+    let Some(config) = with_tray(|tray| {
         tray.osd.hide(); // the panel supersedes it, and covers where it sits
-        Some((Rc::clone(&tray.backend), tray.config.clone()))
-    })
-    .flatten();
-    let Some((backend, mut config)) = opened else {
+        tray.config.clone()
+    }) else {
         return;
     };
-
-    let was_draining = DRAINING.with(|draining| draining.replace(false));
-    // No tooltip of the strip's (or the clock's) over the panel while it is open.
-    taskbar::notify_panel(tap_proto::OPEN_AUDIO);
-    let outcome = flyout::show(&backend, &mut config, anchor);
-    taskbar::notify_panel(tap_proto::OPEN_NONE);
-    DRAINING.with(|draining| draining.set(was_draining));
-
-    with_tray(|tray| {
-        tray.flyout_open = false;
-        tray.reopen_guard = Instant::now() + SETTLE;
-        // Teams may have handed over its token while the panel was open: the tray's copy has it.
-        config.teams.token = tray.config.teams.token.take();
-        tray.config = config;
-        if outcome.restart {
-            restart_app(&tray.backend, &tray.config);
-        }
-    });
-    if outcome.settings {
-        // The audio panel's gear: the Taskbar page, its buttons'.
-        open_settings();
-        crate::settings::show_page(crate::settings::OPEN_TASKBAR);
+    if taskbar::buttons_up() {
+        hook::measure_strip();
     }
-    // The clock (or the bell) was clicked while the panel was open: the card it asked for.
-    if let Some(panel) = clicks::CALENDAR_NEXT.with(|next| next.take()) {
-        if let Some(config) = with_tray(|tray| tray.config.clone()) {
-            crate::calendar::open(&config, panel);
-        }
-    }
+    crate::calendar::open(&config, panel);
 }
 
 /// Draw the closed panel ahead in `ms` (a call meanwhile pushes it back).
@@ -698,6 +662,8 @@ pub(crate) fn wake_calendar() {
 /// Let the calendar do what is due, and set its timer for the next moment.
 fn reschedule() {
     let Some(delay) = with_tray(|tray| crate::calendar::schedule::tick(&tray.config)) else { return };
+    // What waits, the next meeting and the day may have moved: the icons' look says them.
+    with_tray(Tray::sync_look);
     set_timer(CALENDAR_TIMER, delay.as_millis().min(u32::MAX as u128) as u32);
 }
 
@@ -719,6 +685,23 @@ fn open_settings() {
 }
 
 impl Tray {
+    /// Bring the battery icons and the taskbar icons' look in line with what they say.
+    fn sync_icons(&mut self) {
+        self.battery.sync(&self.config, &self.hub.batteries);
+        self.sync_look();
+    }
+
+    /// The icons' look ([`look`]) in line with the settings and what it says; the badges follow its colours.
+    fn sync_look(&mut self) {
+        if look::follow_badges(&self.config) {
+            self.battery.forget_windows();
+            post(WM_BATTERY_SYNC, 0, 0);
+            wake_calendar();
+        }
+        self.look.sync(&self.config, &self.hub.batteries);
+        self.show_level();
+    }
+
     /// Update the strip, the icon slot and the tray icon from the current defaults, read once.
     ///
     /// Strip first: it is drawn over the icon, so it is what the user is watching.
@@ -730,6 +713,8 @@ impl Tray {
         self.show_output(endpoints.output.as_ref());
         self.report_endpoints(endpoints);
         crate::settings::devices_changed();
+        // Posted: the open panel looks once the tray's state is released.
+        crate::calendar::audio_devices_changed();
     }
 
     /// Take the settings window's config: save it, then bring along only what changed.
@@ -763,7 +748,7 @@ impl Tray {
         // The strip and the tile need a fresh injection.
         let drawn = |c: &Config| {
             let s = &c.strip;
-            (s.enabled, s.next_to_wifi, s.hide_windows_volume, s.hide_windows_mic, s.hide_windows_language, c.music.enabled, c.music.tile_style, crate::calendar::takes_clock_button(c), c.uses_windows_battery_icon(), c.injects())
+            (s.enabled, s.next_to_wifi, s.hide_windows_volume, s.hide_windows_mic, s.hide_windows_language, c.music.enabled, c.music.tile_style, crate::calendar::takes_clock_button(c), (c.uses_windows_battery_icon(), c.uses_windows_network_icon()), c.injects())
         };
         if drawn(&before) != drawn(c) {
             self.apply_taskbar();
@@ -775,6 +760,10 @@ impl Tray {
         if before.calendar != self.config.calendar || before.clock != self.config.clock {
             wake_calendar();
         }
+        if before.strip.style != self.config.strip.style {
+            wake_calendar();
+        }
+        self.sync_look();
         if before.icons != self.config.icons {
             self.refresh();
         }
@@ -817,6 +806,8 @@ impl Tray {
         crate::calendar::schedule::forget_clock();
         // Windows' battery icon is told again once the TAP has taken the revert.
         self.battery.forget_windows();
+        // So are the icons' looks.
+        self.look.reverted();
         set_timer(BATTERY_RETRY_TIMER, 1500);
         if self.config.injects() {
             taskbar::apply_at_startup(endpoints::current_strip_icons(&self.backend, &self.config), &self.config);
@@ -926,9 +917,9 @@ impl Tray {
     /// notification.
     fn follow_batteries(&mut self) {
         self.apply_tooltip();
-        // The batteries' card, and their icon.
+        // The batteries' card, their icon, and its look (the ring shows the lowest of them all).
         crate::calendar::set_batteries(self.hub.batteries.clone());
-        self.battery.sync(&self.config, &self.hub.batteries);
+        self.sync_icons();
     }
 
     /// Start or stop the battery source, and carry the battery settings to the hub and the pill.
@@ -936,6 +927,9 @@ impl Tray {
         let b = self.config.batteries.clone();
         if b == *before {
             return;
+        }
+        if b.night() != before.night() {
+            crate::brightness::follow_night(b.night());
         }
         match (self.batteries.is_some(), b.enabled) {
             (false, true) => self.batteries = crate::batteries::Watch::spawn(),
@@ -951,7 +945,7 @@ impl Tray {
         self.apply_tooltip();
         crate::calendar::set_batteries(self.hub.batteries.clone());
         // Their icon says it (a new low level moves its dot, a new style redraws it).
-        self.battery.sync(&self.config, &self.hub.batteries);
+        self.sync_icons();
         self.hub_changed();
     }
 
@@ -1048,16 +1042,17 @@ impl Tray {
     }
 
     /// Apply the folded scroll: nudge each endpoint, and show the level beside the buttons
-    /// (not while the flyout is open — its sliders already follow the volume).
+    /// (not while the audio panel is open: its sliders already follow the volume).
     fn apply_scroll(&mut self) {
         let slot = self.refresh_icon_rect();
+        let panel = crate::calendar::audio_shown();
         for (code, notches) in self.scroll.take().into_iter().enumerate() {
             if notches == 0.0 {
                 continue;
             }
             let flow = taskbar::flow_from_code(code);
             match self.backend.nudge_volume(flow, notches * SCROLL_STEP) {
-                Ok((level, muted)) if !self.flyout_open => self.osd.show(flow, level, muted, slot),
+                Ok((level, muted)) if !panel => self.osd.show(flow, level, muted, slot),
                 Ok(_) => {}
                 Err(e) => eprintln!("scroll: could not change the {flow:?} volume ({e:#})"),
             }
@@ -1070,6 +1065,7 @@ impl Tray {
         crate::calendar::schedule::forget_clock();
         // Both battery icons went with the old shell: shown and told again.
         self.battery.taskbar_restarted();
+        self.look.forget();
         post(WM_BATTERY_SYNC, 0, 0);
         wake_calendar();
         if self.config.injects() {
@@ -1124,19 +1120,24 @@ fn restart_app(backend: &WasapiBackend, config: &Config) {
     }
 }
 
-/// Bumped on every hub change, so the open flyout can tell when to re-read.
+/// Bumped on every hub change, so the open audio card can tell when to re-read.
 static HUB_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn hub_generation() -> u64 {
     HUB_GENERATION.load(SeqCst)
 }
 
-/// The hub state and its generation, for the flyout; `None` outside the tray (the previews).
+/// The tray's audio backend, for the audio card; `None` outside the tray (the previews).
+pub(crate) fn backend() -> Option<Rc<WasapiBackend>> {
+    with_tray(|tray| Rc::clone(&tray.backend))
+}
+
+/// The hub state and its generation, for the audio card; `None` outside the tray (the previews).
 pub(crate) fn hub_snapshot() -> Option<(u64, crate::hub::State)> {
     with_tray(|tray| (hub_generation(), tray.hub.clone()))
 }
 
-/// Carry out a surface's action from outside a tray handler (the flyout's modal loop).
+/// Carry out a surface's action from outside a tray handler (the audio card).
 pub(crate) fn perform(action: crate::hub::Action) {
     with_tray(|tray| tray.perform(action));
 }
@@ -1202,12 +1203,4 @@ mod tests {
         assert_eq!(scroll.take(), [0.0, 1.0]);
     }
 
-    #[test]
-    fn the_flyout_holds_back_refreshes_but_not_live_state() {
-        assert!(waits_for_flyout(notify::WM_AUDIO_REFRESH));
-        assert!(waits_for_flyout(WM_TASKBAR_RESTARTED));
-        assert!(!waits_for_flyout(mic::WM_MIC_CHANGED));
-        assert!(!waits_for_flyout(WM_TASKBAR_SCROLL));
-        assert!(!waits_for_flyout(WM_MUSIC_PROGRESS));
-    }
 }

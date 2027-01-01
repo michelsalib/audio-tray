@@ -35,6 +35,23 @@ pub struct Toast {
     pub rich: super::rich::Rich,
 }
 
+/// Dev: made-up notifications, for the card drawn off screen.
+#[cfg(feature = "dev")]
+pub fn sample() -> Vec<Toast> {
+    let now = crate::calendar::time::now();
+    let toast = |id: u32, app: &str, title: &str, body: &str, buttons: &[&str]| {
+        let mut rich = super::rich::Rich::default();
+        rich.buttons = buttons.iter().map(|label| super::rich::Action { label: label.to_string(), arguments: String::new(), kind: Default::default() }).collect();
+        Toast { id, app: app.into(), aumid: format!("Sample.{app}"), title: title.into(), body: body.into(), at: now - id as i64 * 300, logo: None, rich }
+    };
+    vec![
+        toast(0, "Messages", "Camille", "Shall we meet at six, or is that too early?", &["Reply", "Later"]),
+        toast(1, "Mail", "Invoice available", "December is ready.", &[]),
+        toast(2, "Mail", "Parcel on its way", "Delivery on Saturday.", &[]),
+        toast(3, "Teams", "Planning", "A longer message, one that needs the whole width of the card to be read, and wraps on two lines.", &[]),
+    ]
+}
+
 /// What the reader thread is asked to do.
 enum Ask {
     Read,

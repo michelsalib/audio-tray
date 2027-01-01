@@ -614,6 +614,8 @@ pub unsafe trait IGrid2: IUnknown {
     pub fn put_BorderThickness(&self, value: Thickness) -> HRESULT;
     pub fn get_CornerRadius(&self, value: *mut CornerRadius) -> HRESULT;
     pub fn put_CornerRadius(&self, value: CornerRadius) -> HRESULT;
+    pub fn get_Padding(&self, value: *mut Thickness) -> HRESULT;
+    pub fn put_Padding(&self, value: Thickness) -> HRESULT;
 }
 
 /// `Windows.UI.Xaml.Controls.IBorderStatics`: the shell's plate's `Background` and `BorderBrush`

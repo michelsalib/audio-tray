@@ -83,7 +83,7 @@ Measured on Windows 11 26200:
 - `GetPlaybackInfo` is local and cheap; `TryGetMediaPropertiesAsync` is an async round-trip to the
   owning app (a wedged player shows up as a slow read), and the thumbnail needs a stream open plus decode.
 
-### src/flyout/layout.rs: why the footer has no "Restart Explorer" button
+### src/calendar/view/scene/mod.rs (`footer`): why the footer has no "Restart Explorer" button
 
 A Restart Explorer button was added to the flyout footer (v0.7.0, commit 7013677) and later removed.
 The strip needing a fresh Explorer is a condition the app can detect and repair itself
@@ -121,3 +121,26 @@ to the taskbar (Orca, here) ran as bare Node and quit before reaching Task Manag
 was restarted by hand. Even from a clean sign-in start, audio-tray's environment is a snapshot that
 an installer changing PATH makes stale. The shell now gets `CreateEnvironmentBlock(token, FALSE)`:
 the user's environment as Windows builds it at sign-in, nothing of ours.
+
+## Never loop over a lock in the TAP (2026-12-31)
+
+`for x in lock(&LIST).clone()` (or `mem::take(&mut *lock(&LIST))`) holds the guard until the loop ends:
+a temporary in a `for` head lives as long as the loop. If the body takes the same lock, the thread waits
+for itself, and in the TAP that thread is the taskbar's: Explorer froze on the way out of an icon style
+that widens an icon (`skin::restore` calling `widen`). Bind the list with a `let` first, then loop.
+Quitting the tray is the path that shows it, so try each style *and* leaving it.
+
+## The taskbar moves under what is remembered of it (2027-01-01)
+
+- **The clock's width is read once its text has settled** (`clock/text.rs`, `SETTLES`). Read right after a
+  change, it is still the width of the text before (Windows' own longer date), and holding that left a gap.
+- **Every icon's remembered place is dropped when any part of the tray resizes** (`reorder::watch_moves`).
+  The clock changing width shifts all that is left of it, and a click on the battery's edge fell in the
+  clock's old place: the wrong panel opened.
+
+## Listing Wi-Fi networks is a use of location (2027-01-01)
+
+`WlanGetAvailableNetworkList` and `WlanScan` make Windows show "Location used by: Audio Tray" in the
+taskbar for some ten seconds, and push every icon along. So the network card lists on request only
+(`network::list`); the joined network's name comes from its `ConnectionProfile`. The arrow itself is left
+alone: it must stay true for the other apps.

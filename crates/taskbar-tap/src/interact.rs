@@ -236,7 +236,7 @@ pub unsafe fn attach(
     let enter: IPointerEventHandler = Hover { icons, rest: 0.0, lift: 1.0 }.into();
     let entered = target.add_PointerEntered(enter.as_raw(), &mut token);
 
-    let exit: IPointerEventHandler = Hover { icons, rest: decorate::rest_opacity(accent), lift: 0.0 }.into();
+    let exit: IPointerEventHandler = Hover { icons, rest: decorate::rest_opacity(accent, crate::skin::strip().kind), lift: 0.0 }.into();
     let exited = target.add_PointerExited(exit.as_raw(), &mut token);
 
     let tapped: ITappedEventHandler = Tap(segment).into();
@@ -477,6 +477,25 @@ pub unsafe fn attach_battery(diagnostics: &IXamlDiagnostics, element: InstanceHa
     enter == S_OK && exit == S_OK
 }
 
+/// Wire the Quick Settings button for the network icon in it: the pointer in it, where across, says
+/// whether it is on the network's part ([`crate::network::section_pointer`]). Never detached.
+///
+/// # Safety
+/// XAML UI thread only.
+pub unsafe fn attach_network(diagnostics: &IXamlDiagnostics, section: InstanceHandle) -> bool {
+    let Some(target) = ui_element(diagnostics, section) else {
+        return false;
+    };
+    let mut token = 0i64;
+    let entered: IPointerEventHandler = NetworkSection { section, how: Pointer::Entered }.into();
+    let enter = target.add_PointerEntered(entered.as_raw(), &mut token);
+    let moved: IPointerEventHandler = NetworkSection { section, how: Pointer::Moved }.into();
+    let moving = target.add_PointerMoved(moved.as_raw(), &mut token);
+    let exited: IPointerEventHandler = NetworkSection { section, how: Pointer::Exited }.into();
+    let exit = target.add_PointerExited(exited.as_raw(), &mut token);
+    enter == S_OK && moving == S_OK && exit == S_OK
+}
+
 /// Wire the Quick Settings button around a battery split from it: the pointer in it, where across.
 /// The battery is lit from there, not from its icon alone: the button's strips beside the icon
 /// (a layout moved under a resting pointer finds them) would otherwise light the shell's plate.
@@ -541,6 +560,22 @@ impl IPointerEventHandler_Impl for BatteryHover_Impl {
             }
             crate::ipc::send_battery_hover(self.over);
             crate::battery::hover(self.over);
+        })
+    }
+}
+
+/// The pointer in the Quick Settings button, for the network's part of it.
+#[implement(IPointerEventHandler)]
+struct NetworkSection {
+    section: InstanceHandle,
+    how: Pointer,
+}
+
+impl IPointerEventHandler_Impl for NetworkSection_Impl {
+    unsafe fn Invoke(&self, sender: *mut c_void, args: *mut c_void) -> HRESULT {
+        guard("network-section", || {
+            let x = if self.how == Pointer::Exited { None } else { pointer_x(sender, args) };
+            crate::network::section_pointer(self.section, x, self.how == Pointer::Entered);
         })
     }
 }

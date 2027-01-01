@@ -3,7 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::{battery, clock, decorate, ipc, lifecycle, lock, log, music, reorder};
+use crate::{battery, clock, decorate, ipc, lifecycle, lock, log, music, network, reorder};
 use tap_proto::{init_value, key};
 
 /// Apply an init payload: what to decorate, what to draw, and whom to report to. Shared by
@@ -32,6 +32,8 @@ pub(crate) fn configure(data: &str) {
     clock::set_enabled(clock.as_deref().is_some_and(|c| c == tap_proto::CLOCK_CALENDAR || c == tap_proto::CLOCK_BELL_ONLY));
     // Absent (an older app, or the batteries off) leaves the battery icon to the shell.
     battery::set_enabled(init_value(data, key::BATTERY).as_deref() == Some("1"));
+    // The same for the network icon.
+    network::set_enabled(init_value(data, key::NETWORK).as_deref() == Some("1"));
     // A new owner gets a fresh grace period and its own copy of the status.
     *lock(&crate::STOOD_UP) = Some(std::time::Instant::now());
     crate::LAST_STATUS.store(usize::MAX, Ordering::SeqCst);

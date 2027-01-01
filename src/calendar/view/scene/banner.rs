@@ -60,8 +60,6 @@ pub struct Banner {
 
 /// A solid card's corners (a banner's, and a glance's look carried to it).
 pub const SOLID_RADIUS: f32 = 20.0;
-/// A notification's corners in the list, solid.
-pub(super) const LISTED_RADIUS: f32 = 12.0;
 
 use crate::theme::{deep_tint as deep, words_on};
 

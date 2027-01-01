@@ -2,13 +2,15 @@
 //! option `i` sets. The pages read which option is selected from the same arrays the window sets
 //! from ([`Choice::apply`]), so an order is written once.
 
-use crate::config::{BannerLook, Batteries, BatteryIconStyle, BellMiddleClick, CalendarLayout, Config, MiddleClick, MotionStyle, PillSize, TileStyle, WaveColour};
+use crate::config::{BannerLook, Batteries, BatteryIconStyle, BellMiddleClick, CalendarLayout, Config, MiddleClick, MotionStyle, PillSize, TaskbarStyle, TileStyle, WaveColour};
 
 /// A segmented choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::settings) enum Choice {
     /// What the music player's taskbar button shows: [`TILE_STYLES`].
     Tile,
+    /// How the taskbar's icons look: [`TaskbarStyle::ALL`].
+    TaskbarStyle,
     /// What a middle click on a taskbar audio button does: [`MIDDLE_CLICKS`].
     MiddleClick,
     /// What a middle click on the bell does: [`BELL_MIDDLE_CLICKS`].
@@ -21,6 +23,10 @@ pub(in crate::settings) enum Choice {
     Display,
     /// The low-battery level: [`crate::config::Batteries::LOW_LEVELS`].
     LowBattery,
+    /// The night's dimming: [`Batteries::NIGHT_LEVELS`], [`Batteries::NIGHT_FROM`], [`Batteries::NIGHT_TO`].
+    NightLevel,
+    NightFrom,
+    NightTo,
     /// [`crate::config::BatteryIconStyle::ALL`].
     BatteryIconStyle,
     /// The layout of assigned keyboard `i`: the index is into [`crate::settings::model::Model::layouts`].
@@ -86,6 +92,7 @@ impl Choice {
     pub(in crate::settings) fn apply(self, i: usize, c: &mut Config, monitors: &[String]) {
         match self {
             Choice::Tile => c.music.tile_style = pick(&TILE_STYLES, i),
+            Choice::TaskbarStyle => c.strip.style = pick(&TaskbarStyle::ALL, i),
             Choice::MiddleClick => c.strip.middle_click = pick(&MIDDLE_CLICKS, i),
             Choice::BellMiddle => c.calendar.bell_middle_click = pick(&BELL_MIDDLE_CLICKS, i),
             Choice::PillSize => c.pill.size = pick(&PILL_SIZES, i),
@@ -93,6 +100,9 @@ impl Choice {
             // Automatic, then each display.
             Choice::Display => c.pill.monitor = i.checked_sub(1).and_then(|m| monitors.get(m).cloned()),
             Choice::LowBattery => c.batteries.low_at = pick(&Batteries::LOW_LEVELS, i),
+            Choice::NightLevel => c.batteries.night_level = pick(&Batteries::NIGHT_LEVELS, i),
+            Choice::NightFrom => c.batteries.night_from = pick(&Batteries::NIGHT_FROM, i),
+            Choice::NightTo => c.batteries.night_to = pick(&Batteries::NIGHT_TO, i),
             Choice::BatteryIconStyle => c.batteries.icon_style = pick(&BatteryIconStyle::ALL, i),
             Choice::KeyboardLayout(_) => {}
             Choice::RingMotion => c.motion.ring = pick(&MotionStyle::ALL, i),

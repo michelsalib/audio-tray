@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use crate::budget::Budget;
 use crate::log::logf;
 use crate::tree;
-use crate::winrt::{IFrameworkElement, IGridStatics, ISizeChangedEventHandler, ISizeChangedEventHandler_Impl, IUIElement, Thickness, GRID, STACK_PANEL, VISIBILITY_COLLAPSED};
+use crate::winrt::{IFrameworkElement, IGridStatics, ISizeChangedEventHandler, ISizeChangedEventHandler_Impl, IUIElement, Thickness, GRID, HORIZONTAL_ALIGNMENT_LEFT, STACK_PANEL, VISIBILITY_COLLAPSED};
 use crate::xamlom::{IXamlDiagnostics, InstanceHandle};
 use windows::Win32::Foundation::S_OK;
 use windows_core::Interface;
@@ -160,7 +160,35 @@ pub unsafe fn restore_margin(
     handle: InstanceHandle,
     margin: Thickness,
 ) -> bool {
-    framework_element(diagnostics, handle).is_some_and(|element| element.put_Margin(margin) == S_OK)
+    let Some(element) = framework_element(diagnostics, handle) else { return false };
+    let aligned = {
+        let mut all = crate::lock(&ALIGNED);
+        all.iter().position(|(known, _)| *known == handle).map(|at| all.remove(at).1)
+    };
+    if let Some(alignment) = aligned {
+        let _ = element.put_HorizontalAlignment(alignment);
+    }
+    element.put_Margin(margin) == S_OK
+}
+
+/// Sections aligned left by [`align_left`], and how the shell had them.
+static ALIGNED: Mutex<Vec<(InstanceHandle, i32)>> = Mutex::new(Vec::new());
+
+/// Have a section take its own width, not the room its margins leave it. Stretched (the shell's
+/// way), the icons filled the width their margin was worked out from: they could grow but never
+/// shrink, so a narrower strip or an icon gone left a gap before the control centre.
+unsafe fn align_left(diagnostics: &IXamlDiagnostics, handle: InstanceHandle) {
+    let Some(element) = framework_element(diagnostics, handle) else { return };
+    let mut now = 0i32;
+    if element.get_HorizontalAlignment(&mut now) != S_OK || now == HORIZONTAL_ALIGNMENT_LEFT {
+        return;
+    }
+    if element.put_HorizontalAlignment(HORIZONTAL_ALIGNMENT_LEFT) == S_OK {
+        let mut all = crate::lock(&ALIGNED);
+        // Gone from the tree (a taskbar rebuilt): forgotten.
+        all.retain(|(known, _)| *known != handle && tree::type_of(*known).is_some());
+        all.push((handle, now));
+    }
 }
 
 /// Margins this module last wrote, to tell our own value from one the shell has since set.
@@ -327,6 +355,7 @@ unsafe fn shift_by_margins(diagnostics: &IXamlDiagnostics, frame: InstanceHandle
         }
         return Outcome::Retry;
     }
+    align_left(diagnostics, icons_handle);
     if !before {
         logf!("reorder: notify icons drawn {stepped} epx right, {CONTROL_CENTRE} +{icons_width} (StackPanel)");
     }
@@ -365,6 +394,51 @@ unsafe fn follow(diagnostics: &IXamlDiagnostics, section: InstanceHandle) {
     let mut token = 0i64;
     if element.add_SizeChanged(handler.as_raw(), &mut token) != S_OK {
         logf!("reorder: 0x{section:x} would not report its size; the sweep keeps the margins up");
+    }
+}
+
+/// Sections whose `SizeChanged` tells the app the icons moved ([`watch_moves`]).
+static MOVERS: Mutex<Vec<InstanceHandle>> = Mutex::new(Vec::new());
+
+/// Tell the app whenever a section of the tray resizes: the tray hangs from its right end, so all
+/// that is left of it moves, and where the app last saw the clock can be the battery by then (a
+/// click there opened the calendar).
+///
+/// # Safety
+/// XAML UI thread only.
+pub(crate) unsafe fn watch_moves(diagnostics: &IXamlDiagnostics) {
+    use crate::winrt::IFrameworkElementEvents;
+    let Some(frame) = frame() else { return };
+    for section in tree::children_of(frame) {
+        {
+            let mut movers = crate::lock(&MOVERS);
+            movers.retain(|h| tree::type_of(*h).is_some());
+            if movers.contains(&section) {
+                continue;
+            }
+            movers.push(section);
+        }
+        let Some(element) = crate::xaml::element::<IFrameworkElementEvents>(diagnostics, section) else { continue };
+        let handler: ISizeChangedEventHandler = Moved.into();
+        let mut token = 0i64;
+        if element.add_SizeChanged(handler.as_raw(), &mut token) != S_OK {
+            logf!("reorder: 0x{section:x} would not report its size; the app measures again at the next hover");
+        }
+    }
+}
+
+/// A section resized: what the app measured is out of date.
+#[windows_core::implement(ISizeChangedEventHandler)]
+struct Moved;
+
+impl ISizeChangedEventHandler_Impl for Moved_Impl {
+    unsafe fn Invoke(&self, _sender: *mut core::ffi::c_void, _args: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        crate::guard("reorder: move handler", || {
+            if crate::live() {
+                crate::ipc::forget_part_rects();
+            }
+        });
+        windows_core::HRESULT(0)
     }
 }
 

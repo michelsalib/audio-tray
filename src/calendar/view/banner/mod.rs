@@ -334,8 +334,8 @@ pub fn list_changed(config: &Config) {
     if !handed_over || fresh.is_empty() {
         return;
     }
-    if super::is_open() {
-        return; // the panel lists them
+    if super::lists_notifications() {
+        return;
     }
     use crate::calendar::takeover::{wants_banner, windows_shows};
     // Each one ours to show: not one whose banners were off before Audio Tray took them, nor the
@@ -437,7 +437,7 @@ fn digest(held: &[u32]) {
     }
     let list = notifications::list();
     let waiting: Vec<&Toast> = list.iter().filter(|t| held.contains(&t.id)).collect();
-    if waiting.is_empty() || super::is_open() {
+    if waiting.is_empty() || super::lists_notifications() {
         return;
     }
     let t = super::words::words();
@@ -561,10 +561,10 @@ fn quiet() -> bool {
     crate::calendar::focus::active() || busy()
 }
 
-/// Audio Tray's own glances keep quiet now: as notifications do ([`quiet`]), and under the open
-/// panel.
+/// Audio Tray's own glances keep quiet now: as notifications do ([`quiet`]), and while the panel
+/// lists the notifications.
 fn quiet_now() -> bool {
-    super::is_open() || quiet()
+    super::lists_notifications() || quiet()
 }
 
 /// A banner's notification of Audio Tray's own, never in Windows' list (a glance, the digest, an
@@ -787,6 +787,16 @@ pub fn display_changed() {
     });
 }
 
+/// The panel opened, became another card or closed: the banners go when it lists what they show, and
+/// else stand beside it.
+pub fn panel_changed() {
+    if super::lists_notifications() {
+        clear();
+    } else {
+        with(Banners::place);
+    }
+}
+
 impl Banners {
     fn px(&self, dip: f32) -> i32 {
         (dip * self.scale).round() as i32
@@ -885,13 +895,20 @@ impl Banners {
         let (m, gap) = (self.px(MARGIN), self.px(GAP));
         let mut offset = 0;
         let mut moved = Vec::new();
+        let work = self.work;
+        // Another card open in their corner: beside it.
+        let card = super::lock(&crate::calendar::OPEN_CARD).filter(|c| c.left < work.right && c.right > work.left && c.top < work.bottom && c.bottom > work.top);
         for i in (0..self.shown.len()).rev() {
             if leaving(&self.shown[i]) {
                 continue;
             }
             let (w, h) = (self.px(self.shown[i].scene.w), self.px(self.shown[i].scene.h));
-            let work = self.work;
-            let x = if self.edge == Edge::Left { work.left + m } else { work.right - w - m };
+            let x = match (self.edge == Edge::Left, card) {
+                (true, None) => work.left + m,
+                (true, Some(card)) => card.right + m,
+                (false, None) => work.right - w - m,
+                (false, Some(card)) => card.left - w - m,
+            };
             let y = if self.edge == Edge::Top { work.top + m + offset } else { work.bottom - h - m - offset };
             offset += h + gap;
             let s = &mut self.shown[i];

@@ -37,6 +37,8 @@ pub struct Config {
     pub keyboards: Keyboards,
     /// Battery levels of wireless devices — see [`crate::batteries`].
     pub batteries: Batteries,
+    /// Wi-Fi and Bluetooth, from Windows' network icon — see [`crate::network`].
+    pub network: Network,
     /// How the progress and volume bars move — see [`Motion`].
     pub motion: Motion,
     /// The calendar that replaces the taskbar clock's — see [`crate::calendar`].
@@ -303,6 +305,15 @@ pub fn set_banner_look(look: BannerLook) {
     *BANNER_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = look;
 }
 
+/// The network panel: Wi-Fi and Bluetooth.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Network {
+    /// A click on Windows' network icon opens it, in place of Quick Settings (a button away in the
+    /// panel, and still Win+A). Off unless asked for: it takes the way in to what else is there.
+    pub taskbar_icon: bool,
+}
+
 /// The battery levels of keyboards, mice, headsets and the like, and where they show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -319,23 +330,39 @@ pub struct Batteries {
     pub low_at: u8,
     /// The levels live at a battery icon, not in the audio panel nor on the pill: on a PC with a
     /// battery, Windows' own (its click opens Audio Tray's batteries, its tooltip lists them, a dot
-    /// while one runs low); on a desktop, Audio Tray's own icon, shown while a device reports one.
+    /// while one runs low); on a desktop, Audio Tray's own icon.
     pub taskbar_icon: bool,
     /// How Audio Tray's own battery icon draws the devices: bars or rings.
     pub icon_style: BatteryIconStyle,
     /// Audio Tray's own battery icon paints a good level in the Windows accent, not green.
     pub icon_accent: bool,
+    /// The displays' brightness sets from the batteries' card.
+    pub brightness: bool,
+    /// Dim the displays at night: to `night_level` (%) from the hour `night_from`, and back at `night_to`.
+    pub night_dim: bool,
+    pub night_level: u8,
+    pub night_from: u8,
+    pub night_to: u8,
 }
 
 impl Default for Batteries {
     fn default() -> Self {
-        Self { enabled: true, flyout: true, tooltip: true, toast: true, low_at: 20, taskbar_icon: true, icon_style: BatteryIconStyle::Bars, icon_accent: false }
+        Self { enabled: true, flyout: true, tooltip: true, toast: true, low_at: 20, taskbar_icon: true, icon_style: BatteryIconStyle::Bars, icon_accent: false, brightness: true, night_dim: false, night_level: 40, night_from: 21, night_to: 7 }
     }
 }
 
 impl Batteries {
     /// The low-battery thresholds offered in Settings.
     pub const LOW_LEVELS: [u8; 4] = [10, 15, 20, 30];
+    /// The night's levels and hours offered there.
+    pub const NIGHT_LEVELS: [u8; 4] = [20, 30, 40, 60];
+    pub const NIGHT_FROM: [u8; 4] = [20, 21, 22, 23];
+    pub const NIGHT_TO: [u8; 4] = [6, 7, 8, 9];
+
+    /// The night the displays dim for, when asked for.
+    pub fn night(&self) -> Option<crate::brightness::Night> {
+        self.night_dim.then(|| crate::brightness::Night { level: self.night_level.min(100), from: self.night_from.min(23), to: self.night_to.min(23) })
+    }
 
     /// The level the hub warns at; 0 when nothing would show a warning.
     pub fn warn_at(&self) -> u8 {
@@ -544,6 +571,23 @@ impl Default for Pill {
     }
 }
 
+/// How Audio Tray's icons on the taskbar look: the audio buttons, and Windows' network, battery, clock
+/// and bell while they are Audio Tray's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskbarStyle {
+    /// Windows' own white icons, the audio buttons on an accent pill.
+    #[default]
+    Classic,
+    /// Each says how things stand: the volume, the lowest battery, how many wait, the day, the next
+    /// meeting.
+    Live,
+}
+
+impl TaskbarStyle {
+    pub const ALL: [TaskbarStyle; 2] = [TaskbarStyle::Classic, TaskbarStyle::Live];
+}
+
 /// How Audio Tray's own battery icon (a PC without a battery) draws the devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -655,6 +699,8 @@ pub struct Teams {
 pub struct Strip {
     /// Draw the buttons into the taskbar by injecting into Explorer. Off: a plain tray icon.
     pub enabled: bool,
+    /// How they look, and Windows' icons that are Audio Tray's.
+    pub style: TaskbarStyle,
     /// Move the notification icons (our buttons among them) between the keyboard-layout indicator
     /// and wifi. Off: they stay where Windows puts them.
     pub next_to_wifi: bool,
@@ -682,6 +728,7 @@ impl Default for Strip {
     fn default() -> Self {
         Self {
             enabled: false,
+            style: TaskbarStyle::Classic,
             next_to_wifi: true,
             hide_windows_volume: true,
             hide_windows_mic: true,
@@ -749,8 +796,14 @@ impl Config {
         b.enabled && b.taskbar_icon && crate::batteries::presence() == crate::batteries::Presence::Battery && self.injects()
     }
 
+    /// Windows' network icon opens the network panel: asked for, and Explorer is injected anyway (it
+    /// alone never brings the TAP in).
+    pub fn uses_windows_network_icon(&self) -> bool {
+        self.network.taskbar_icon && self.injects()
+    }
+
     /// Audio Tray's own battery icon is the batteries' home: asked for, on a PC Windows gives no
-    /// battery icon (shown while a device reports one).
+    /// battery icon.
     pub fn uses_own_battery_icon(&self) -> bool {
         let b = &self.batteries;
         b.enabled && b.taskbar_icon && crate::batteries::presence() == crate::batteries::Presence::NoBattery
@@ -912,6 +965,18 @@ mod tests {
         let back: Config = toml::from_str(&text).expect("deserialize");
 
         assert_eq!(back.icon_for("{0.0.0.00000000}.{abc}"), Some(IconId::Speakers));
+    }
+
+    #[test]
+    fn every_taskbar_style_is_kept_and_a_config_without_one_is_classic() {
+        for style in TaskbarStyle::ALL {
+            let mut cfg = Config::default();
+            cfg.strip.style = style;
+            let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).expect("serialize")).expect("deserialize");
+            assert_eq!(back.strip.style, style);
+        }
+        let before: Config = toml::from_str("[strip]\n").expect("deserialize");
+        assert_eq!(before.strip.style, TaskbarStyle::Classic);
     }
 
     #[test]

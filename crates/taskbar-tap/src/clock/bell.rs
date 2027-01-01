@@ -229,7 +229,7 @@ pub(super) unsafe fn fill_bell(diagnostics: &xamlom::IXamlDiagnostics, bell: u64
     };
     {
         let mut seen = crate::lock(&LAYERS_SEEN);
-        let layers = format!("{} (Audio Tray has {})", code_points(&now), if filled { "some waiting" } else { "none waiting" });
+        let layers = format!("{} (Audio Tray has {})", code_points(&now), if filled { "it filled" } else { "it plain" });
         if *seen != layers {
             logf!("clock: the bell's glyph now: {layers}");
             *seen = layers;

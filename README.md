@@ -44,6 +44,11 @@ A tiny Windows app for **audio awareness without opening anything** — a pill o
   notification area, one for output and one for input, each showing that device's own icon.
   Windows' own volume and "microphone in use" icons are hidden, since the buttons say the same
   thing. Without them, Audio Tray is a plain tray icon. See [taskbar controls](#taskbar-controls).
+- **Two icon styles** for the taskbar (Settings > Taskbar > Icon style, `[strip] style`), for the audio
+  buttons and for Windows' network, battery, bell and clock where Audio Tray has taken their click:
+  *Classic* (white, as Windows' own) and *Live* (the volume fills its button, a ring shows the lowest
+  battery, the bell its count; the date is on a small calendar page beside the time, with the
+  year under it, or the countdown to the next meeting).
 - **Left-click** either button to switch that endpoint to the next device (or, as chosen in
   Settings > Taskbar, to mute it or to open the flyout);
   **right-click** for a compact acrylic flyout that replaces the native sound flyout:
@@ -82,8 +87,8 @@ A tiny Windows app for **audio awareness without opening anything** — a pill o
   They live at the taskbar's battery icon. On a laptop that is Windows' own: its click opens a
   Batteries card (this PC's charge and state, then every device's level; the rest of Quick
   Settings stays Windows'), its tooltip lists them all, and it wears a red dot while one runs low.
-  On a desktop, which Windows gives no battery icon, Audio Tray shows one of its own while a device
-  reports a battery, in the style picked from pictures in Settings > Batteries: a bar, a ring or a
+  On a desktop, which Windows gives no battery icon, Audio Tray shows one of its own (an empty
+  battery while no device reports a level), in the style picked from pictures in Settings > Batteries: a bar, a ring or a
   bubble per device (the lowest three), or the lowest one alone as a battery or its figures with a
   dot per device, green, amber or red by level, with the same tooltip and card; its right click offers the
   batteries, their settings and Windows' Bluetooth page. The laptop's takeover needs the taskbar
@@ -96,6 +101,22 @@ A tiny Windows app for **audio awareness without opening anything** — a pill o
   two minutes while it is plugged in.
   - *Limits:* devices on a vendor's own USB receiver (Logitech Bolt/Unifying, most gaming
     headsets) keep their level to their vendor's app; a paired device out of range is not listed.
+- **Screen brightness** in the same Batteries card: a slider for the built-in screen and one for each
+  external monitor that takes DDC/CI, dragged, scrolled or moved with the arrow keys, and a button for
+  Windows' night light. The screens can also be dimmed at night (off by default), to a level between
+  two hours and back in the morning: switched in the card, set in Settings > Batteries, where the
+  sliders can be turned off.
+- **Wi-Fi and Bluetooth** from Windows' network icon (Settings > Taskbar > Network, off by default): its
+  click opens a Network card in place of Quick Settings, with a switch for each radio, the networks
+  in range (join a saved, an open or a password-protected one, or disconnect) and the paired
+  Bluetooth devices with their battery, headsets and speakers connected or let go of from there.
+  Quick Settings is a button at the card's foot, and still Win+A. Needs the taskbar integration on
+  for something else, as the battery icon does.
+  - *Privacy:* a password typed goes to Windows' own profile for that network and nowhere else;
+    the profile is removed if joining fails.
+  - *Limits:* a company's sign-in (802.1X), WEP and pairing a new device are handed to Windows.
+    Listing networks needs Windows' location access, and Windows shows its location arrow in the
+    taskbar when an app does it: they are listed only once you press *Show networks*.
 - **Falls back to a plain tray icon** if the taskbar controls cannot be drawn — an
   icon reflecting the current output device (speakers, headphones, headset, HDMI…),
   rendered from Segoe Fluent Icons and themed to your taskbar. Either button opens
@@ -166,6 +187,9 @@ audio-tray --list     print the current defaults + all active devices
 audio-tray --set <q>  switch default output to a device by name substring or id
 audio-tray --batteries [secs]
                       the connected devices' battery levels, then each change for secs
+audio-tray --brightness [id level]
+                      the displays and their brightness, then one set (id "night": dim them all as at night)
+audio-tray --network  the radios, networks and Bluetooth devices the Network card shows
 audio-tray --music-probe
                       list every media session with its app id, and which one matched
 audio-tray --music-timeline
@@ -204,6 +228,14 @@ toast = true                # a notification when one runs low
 low_at = 20                 # low is at or under this (%)
 taskbar_icon = true         # they live at the battery icon (Windows' on a laptop, ours on a desktop)
 icon_style = "bars"         # our own icon (a desktop): "bars", "rings", "bubbles", "battery" or "number"
+brightness = true           # the displays' brightness in the Batteries card
+night_dim = false           # dim the displays at night
+night_level = 40            # to this level (%)
+night_from = 21             # from this hour (0-23)
+night_to = 7                # until this hour
+
+[network]
+taskbar_icon = false        # a click on Windows' network icon opens the Network card
 
 [discord]
 enabled = true              # Discord: RPC when client_id/client_secret are set, and the Vencord pipe
@@ -229,6 +261,7 @@ enabled = false             # the audio buttons in the tray, drawn by injecting 
 next_to_wifi = true         # move the tray icons between the language indicator and wifi
 hide_windows_volume = true  # hide Windows' volume icon (the output button replaces it)
 hide_windows_mic = true     # hide Windows' "microphone in use" icon (the red dot replaces it)
+style = "classic"           # the taskbar icons: "classic" or "live"
 ```
 
 All of these are in the **Settings** window (the gear in the flyout's footer), where they apply

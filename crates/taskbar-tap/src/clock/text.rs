@@ -3,6 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::bell;
 use crate::log::logf;
@@ -26,10 +27,19 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 /// A clock's text changed (the shell's rewrite, or the TAP's own; or a bell layer's glyph): look at
 /// once. The TAP's own write comes from inside [`tick`], whose next look then replaces this one.
 pub(super) fn text_changed() {
+    *crate::lock(&CHANGED_AT) = Some(Instant::now());
     if crate::lock(&TEXT).is_some() {
         crate::lifecycle::arm_clock_timer(1);
     }
 }
+
+/// When a clock's text last changed, whoever wrote it.
+static CHANGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long a text has to stand before the clock's width is its own: until the layout has run, the
+/// width read is still that of the text before (the shell's own date, written for a moment over ours
+/// and often longer), and held it would leave a gap for good.
+const SETTLES: Duration = Duration::from_millis(300);
 
 /// Have `block`'s text changes call back ([`text_changed`]); `false` if XAML would not.
 ///
@@ -129,6 +139,11 @@ pub fn set_text(data: &str) {
     crate::lifecycle::arm_clock_timer(1);
 }
 
+/// The clocks' date lines.
+pub fn date_blocks() -> Vec<u64> {
+    tree::find_by_name(DATE)
+}
+
 pub fn keep_text() -> Option<Text> {
     crate::lock(&TEXT).clone()
 }
@@ -152,7 +167,7 @@ pub unsafe fn restore(diagnostics: &xamlom::IXamlDiagnostics) {
     crate::lock(&HELD).clear();
     for stack in tree::find_by_name(STACK) {
         set_min_width(diagnostics, stack, 0.0);
-        show_badge(diagnostics, stack, None);
+        show_badge(diagnostics, stack, None, 0.0);
     }
     // What is left wears it on a bell, which gives its room back, and its own glyph.
     for bell in super::bells() {
@@ -162,7 +177,8 @@ pub unsafe fn restore(diagnostics: &xamlom::IXamlDiagnostics) {
         bell::fill_bell(diagnostics, bell, None);
     }
     // The shell's bindings rewrite the date's text, never its visibility.
-    for block in std::mem::take(&mut *crate::lock(&HIDDEN)) {
+    let hidden = std::mem::take(&mut *crate::lock(&HIDDEN));
+    for block in hidden {
         xaml::set_visible(diagnostics, block, true);
     }
     // The shell's own text at once (its locale's time and date), not the TAP's badge or dot until
@@ -183,26 +199,31 @@ const BADGE_GAP: f64 = 6.0;
 /// two lines, or take it off. It is the stack's background (a brush is a property value, which the
 /// shell takes where it refuses new children), with padding making room for it. The image is shown
 /// at its pixel size and scaled back by `1 / scale` about the stack's middle, so it lands pixel for
-/// pixel and centred on both lines.
+/// pixel and centred on both lines. `height` is the image's, in DIPs: the background ends with the
+/// stack, so one taller than the lines gets padding above and below them.
 ///
 /// # Safety
 /// XAML UI thread only.
-unsafe fn show_badge(diagnostics: &xamlom::IXamlDiagnostics, stack: u64, image: Option<(&str, f64, f64)>) {
+unsafe fn show_badge(diagnostics: &xamlom::IXamlDiagnostics, stack: u64, image: Option<(&str, f64, f64)>, height: f64) {
     use crate::part::Brushed;
     use crate::winrt::{IStackPanel2, Thickness};
     let Some(padded) = xaml::element::<IStackPanel2>(diagnostics, stack) else { return };
     let mut padding = Thickness::default();
     let _ = padded.get_Padding(&mut padding);
     let left = image.map_or(0.0, |(_, width, _)| width + BADGE_GAP);
+    // The lines' own height, not the stack's (which the padding is in).
+    let lines: f64 = if image.is_some() { tree::children_of(stack).into_iter().filter_map(|c| xaml::actual_size(diagnostics, c)).map(|(_, h)| h).sum() } else { height };
+    let around = ((height - lines) / 2.0).max(0.0).ceil();
+    let wanted = Thickness { left, top: around, bottom: around, ..padding };
     let key = image.map_or("", |(path, ..)| path);
     let brushed = crate::part::set_grid_brush(diagnostics, stack, "clock", key, || {
         let (path, _, scale) = image?;
         crate::part::image_brush(path, scale, ("Left", "Center"), (0.0, 0.5), 0.0)
     });
-    if brushed == Brushed::Refused || (brushed == Brushed::Already && (padding.left - left).abs() < 0.01) {
+    if brushed == Brushed::Refused || (brushed == Brushed::Already && (padding.left - left).abs() < 0.01 && (padding.top - around).abs() < 0.01) {
         return;
     }
-    let _ = padded.put_Padding(Thickness { left, ..padding });
+    let _ = padded.put_Padding(wanted);
     // The width changes with the badge: measured afresh.
     crate::lock(&HELD).retain(|(h, _)| *h != stack);
 }
@@ -305,6 +326,7 @@ pub unsafe fn tick() -> Option<u32> {
         watched &= watch(&diagnostics, block);
         if xaml::text_of(&diagnostics, block).as_deref() != Some(time.as_str()) {
             xaml::set_text(&diagnostics, block, &time);
+            text_changed();
         }
     }
     for block in tree::find_by_name(DATE) {
@@ -319,6 +341,7 @@ pub unsafe fn tick() -> Option<u32> {
                 }
                 if xaml::text_of(&diagnostics, block).as_deref() != Some(date.as_str()) {
                     xaml::set_text(&diagnostics, block, date);
+                    text_changed();
                 }
             }
             None if !hidden => {
@@ -337,10 +360,14 @@ pub unsafe fn tick() -> Option<u32> {
         bell::cross_bell(&diagnostics, bell, text.quiet);
         bell::fill_bell(&diagnostics, bell, text.waiting);
     }
+    // The style's picture there otherwise (the calendar's page).
+    let page = crate::skin::clock_picture();
+    let page = page.as_ref().map(|(path, width, scale)| (path.as_str(), *width, *scale));
+    let settled = crate::lock(&CHANGED_AT).is_none_or(|at| at.elapsed() >= SETTLES);
     for stack in tree::find_by_name(STACK) {
-        show_badge(&diagnostics, stack, if bells.is_empty() { badge } else { None });
-        // Hold each clock's width at the widest it drew, so the shell's own (shorter) text, shown
-        // for a moment after each minute, does not move the taskbar.
+        show_badge(&diagnostics, stack, badge.filter(|_| bells.is_empty()).or(page), if page.is_some() { tap_proto::PAGE_H } else { 0.0 });
+        // Hold each clock's width at the widest our text drew, so the shell's own (shorter) text,
+        // shown for a moment after each minute, does not move the taskbar.
         let width = xaml::actual_width(&diagnostics, stack).unwrap_or(0.0);
         let mut held = crate::lock(&HELD);
         match held.iter_mut().find(|(h, _)| *h == stack) {
@@ -349,7 +376,7 @@ pub unsafe fn tick() -> Option<u32> {
                 held.push((stack, 0.0));
                 set_min_width(&diagnostics, stack, 0.0);
             }
-            Some((_, w)) if width > *w + 0.5 => {
+            Some((_, w)) if settled && width > *w + 0.5 => {
                 *w = width;
                 set_min_width(&diagnostics, stack, width);
             }
@@ -364,7 +391,9 @@ pub unsafe fn tick() -> Option<u32> {
         BURST.fetch_sub(1, Ordering::SeqCst);
         return Some(16);
     }
-    Some(next_look(st.wSecond as u32 * 1000 + st.wMilliseconds as u32, text.time.contains('s'), watched))
+    let next = next_look(st.wSecond as u32 * 1000 + st.wMilliseconds as u32, text.time.contains('s'), watched);
+    // The width is still to be measured.
+    Some(if settled { next } else { next.min(SETTLES.as_millis() as u32 + 20) })
 }
 
 /// Frame-by-frame looks still due, after the pointer entered or left the clock.

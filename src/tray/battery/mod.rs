@@ -1,7 +1,8 @@
 //! The batteries' icon on the taskbar, where the levels live while `[batteries] taskbar_icon` is on:
 //! Windows' own battery icon on a PC with a battery (the TAP takes its click, and is told here what
 //! its tooltip says and whether it wears the low dot: `taskbar::send_battery`), or, on a PC Windows
-//! gives no battery icon, Audio Tray's own ([`render`]), shown while a device reports a battery.
+//! gives no battery icon, Audio Tray's own ([`render`]), always there, as the brightness is set from
+//! its card too: an empty battery while no device reports a level.
 //!
 //! Told again only when what it says changes: a level, the power source, the energy saver, a setting.
 //! A TAP that does not take it (loading, or not there) is asked again on a short, ending back-off,
@@ -95,18 +96,16 @@ impl BatteryIcons {
             println!("batteries: Windows' battery icon says {:?}{}", look.tip, if wanted.1 { ", with the low dot" } else { "" });
             self.sent = Some(wanted);
             self.tries = 0;
-        } else if let Some(after) = RETRY_AFTER.get(self.tries) {
-            // Loading, or not there: again soon, a few times; then when the TAP reports in.
-            self.tries += 1;
-            super::messages::set_timer(super::messages::BATTERY_RETRY_TIMER, after * 1000);
+        } else {
+            retry(&mut self.tries);
         }
     }
 
-    /// Audio Tray's own icon (a PC without a battery): shown while a device reports one, each device
+    /// Audio Tray's own icon (a PC without a battery): each device
     /// (the lowest three) a bar, a column, a ring or a bubble in its level's colour, every level in
-    /// its tooltip.
+    /// its tooltip; an empty battery while none reports one.
     fn sync_own(&mut self, config: &Config, devices: &[Battery]) {
-        if !config.uses_own_battery_icon() || devices.is_empty() {
+        if !config.uses_own_battery_icon() {
             if self.own.take().is_some() {
                 super::hook::set_own_battery_icon(None);
                 println!("batteries: Audio Tray's battery icon put away");
@@ -121,7 +120,8 @@ impl BatteryIcons {
             levels: levels.iter().take(render::MAX).map(|l| (*l, Tone::of(*l, low_at))).collect(),
             palette: render::Palette::now(super::icon::taskbar_is_light(), config.batteries.icon_accent),
         };
-        let tip = tip(None, devices, low_at, crate::calendar::words());
+        let words = crate::calendar::words();
+        let tip = if devices.is_empty() { words.no_devices.to_string() } else { tip(None, devices, low_at, words) };
         match &mut self.own {
             Some(own) => {
                 if own.look != look {
@@ -151,6 +151,15 @@ impl BatteryIcons {
         }
         // Where it is, so its click is not taken for one outside an open card.
         super::hook::set_own_battery_icon(self.own.as_ref().and_then(|own| super::icon::icon_rect(&own.icon)));
+    }
+}
+
+/// The TAP did not take what it was told (loading, or not there): again soon, a few times; then when it
+/// reports in.
+pub(super) fn retry(tries: &mut usize) {
+    if let Some(after) = RETRY_AFTER.get(*tries) {
+        *tries += 1;
+        super::messages::set_timer(super::messages::BATTERY_RETRY_TIMER, after * 1000);
     }
 }
 

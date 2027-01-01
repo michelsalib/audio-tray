@@ -72,6 +72,7 @@ pub(super) fn current_strip_icons(backend: &WasapiBackend, config: &Config) -> S
 /// A volume/mute subscription on a default endpoint, with the mute last seen.
 pub(super) struct MuteWatch {
     id: DeviceId,
+    flow: Flow,
     watch: VolumeWatch,
     muted: bool,
 }
@@ -84,20 +85,22 @@ impl Tray {
         if receiver == 0 {
             return;
         }
-        let defaults: Vec<DeviceId> = [&endpoints.output, &endpoints.input].into_iter().flatten().map(|e| e.id.clone()).collect();
-        self.mute_watches.retain(|w| defaults.contains(&w.id));
-        for id in defaults {
+        let defaults: Vec<(Flow, DeviceId)> = [(Flow::Output, &endpoints.output), (Flow::Input, &endpoints.input)].into_iter().filter_map(|(flow, e)| Some((flow, e.as_ref()?.id.clone()))).collect();
+        self.mute_watches.retain(|w| defaults.iter().any(|(_, id)| *id == w.id));
+        for (flow, id) in defaults {
             if self.mute_watches.iter().any(|w| w.id == id) {
                 continue;
             }
             match self.backend.watch_volume(&id, receiver, WM_ENDPOINT_VOLUME, self.mute_pending.clone()) {
                 Ok(watch) => {
                     let muted = watch.read().is_some_and(|(_, muted)| muted);
-                    self.mute_watches.push(MuteWatch { id, watch, muted });
+                    self.mute_watches.push(MuteWatch { id, flow, watch, muted });
                 }
                 Err(e) => eprintln!("tray: cannot watch the volume of {} ({e:#})", id.0),
             }
         }
+        // Another output has a volume of its own, and says nothing of it until it moves.
+        self.show_level();
     }
 
     /// After a volume notification: refresh only if a watched mute flipped. Volume-only changes
@@ -111,9 +114,16 @@ impl Tray {
                 w.muted = muted;
             }
         }
+        self.show_level();
         if flipped {
             AUDIO_CHANGED.post();
         }
+    }
+
+    /// The output's volume to the taskbar, for the icon style that draws it.
+    pub(super) fn show_level(&mut self) {
+        let level = self.mute_watches.iter().find(|w| w.flow == Flow::Output).and_then(|w| w.watch.read()).and_then(|(level, muted)| (!muted).then_some(level));
+        self.look.show_level(&self.config, level);
     }
 
     /// Tell the strip what to draw unless it already is. Returns whether it can be taken to show
@@ -124,6 +134,7 @@ impl Tray {
         }
         if taskbar::restyle(icons) {
             self.strip = Some(icons);
+            self.sync_look();
             return true;
         }
         false
@@ -233,8 +244,8 @@ impl Tray {
     }
 }
 
-/// Push the current defaults to the strip, for the flyout's live changes. A no-op outside the
-/// tray (the `--flyout` preview).
+/// Push the current defaults to the strip, for the audio card's live changes. A no-op outside the
+/// tray (the `--calendar audio` preview).
 pub(crate) fn restyle_strip(backend: &WasapiBackend, config: &Config) {
     let icons = current_strip_icons(backend, config);
     super::with_tray(|tray| tray.push_strip(icons));

@@ -75,11 +75,6 @@ fn springs(style: MotionStyle) -> (f32, f32) {
 const STRETCH_MOST: f32 = 14.0;
 
 impl SliderMotion {
-    /// At `level`, still: for a slider drawn once, without springs.
-    pub fn still(level: f32, muted: bool) -> Self {
-        SliderMotion { level: Spring::at(level), unmuted: Spring::at(if muted { 0.0 } else { 1.0 }), started: true, ..Default::default() }
-    }
-
     /// Advance by `dt` seconds towards `level` (and muted or not) in `style`; whether anything is
     /// still moving and needs another frame.
     pub fn step(&mut self, style: MotionStyle, level: f32, muted: bool, dt: f32) -> bool {

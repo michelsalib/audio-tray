@@ -9,31 +9,14 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::audio::Flow;
 use crate::config::{BellMiddleClick, Config, MiddleClick};
-use crate::flyout;
 use crate::taskbar::{self, Action, WM_TASKBAR_ACTION};
 
-use super::messages::{pack_point, unpack_point, TRAY_CLICK_BATTERY_MENU, WM_TRAY_CLICK};
-use super::{battery, open_flyout, post, quit, reschedule, with_tray, Tray, DRAINING};
+use super::messages::{TRAY_CLICK_BATTERY_MENU, WM_TRAY_CLICK};
+use super::{battery, open_panel, post, quit, reschedule, with_tray, Tray, DRAINING};
 
 thread_local! {
-    /// The calendar's card to open as soon as the audio panel has closed.
-    pub(super) static CALENDAR_NEXT: Cell<Option<crate::calendar::Panel>> = const { Cell::new(None) };
-    /// When the clock or the bell last asked for a card, and which, to drop the same click's echo.
+    /// When a button last asked for a card, and which, to drop the same click's echo.
     static LAST_OPEN: Cell<Option<(Instant, crate::calendar::Panel)>> = const { Cell::new(None) };
-}
-
-/// Whether a click may act: not while the flyout is open or settling, since then it is the
-/// click that dismissed it. Hides the readout either way — the click supersedes it.
-fn click_allowed(what: &dyn std::fmt::Debug) -> bool {
-    with_tray(|tray| {
-        tray.osd.hide();
-        let allowed = !tray.flyout_open && Instant::now() >= tray.reopen_guard;
-        if !allowed {
-            println!("tray: {what:?} ignored — that click dismissed the panel");
-        }
-        allowed
-    })
-    .unwrap_or(false)
 }
 
 /// A gesture on the injected strip, relayed by the TAP.
@@ -42,6 +25,8 @@ pub(super) fn on_action(action: Action) {
         Action::OpenCalendar => Some(crate::calendar::Panel::Calendar),
         Action::OpenNotifications => Some(crate::calendar::Panel::Notifications),
         Action::OpenBatteries => Some(crate::calendar::Panel::Batteries),
+        Action::OpenNetwork => Some(crate::calendar::Panel::Network),
+        Action::OpenPanel => Some(crate::calendar::Panel::Audio),
         _ => None,
     };
     if let Some(panel) = panel {
@@ -52,19 +37,9 @@ pub(super) fn on_action(action: Action) {
         if echo {
             return;
         }
-        // The clock's click never reaches the audio panel (the hook takes it, or the shell's own
-        // calendar would open), so it is not the click that closed it: the panel gives way and the
-        // calendar opens once it has ([`open_flyout`]).
-        if with_tray(|tray| tray.flyout_open).unwrap_or(false) {
-            CALENDAR_NEXT.with(|next| next.set(Some(panel)));
-            // The panel closes on losing the capture (same thread).
-            let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
-            return;
-        }
-        if let Some(config) = with_tray(|tray| {
-            tray.osd.hide();
-            tray.config.clone()
-        }) {
+        // Where the icon clicked is now: it may have moved under the pointer since it was measured.
+        super::hook::measure_parts();
+        if let Some(config) = with_tray(|tray| tray.config.clone()) {
             // Only a part that is Audio Tray's opens (a stale word, or a TAP from before the bell
             // stood alone, can name the other).
             let ours = match panel {
@@ -73,7 +48,7 @@ pub(super) fn on_action(action: Action) {
                 _ => true,
             };
             if ours {
-                crate::calendar::open(&config, panel);
+                open_panel(panel);
             } else {
                 println!("tray: {panel:?} is Windows' own; left alone");
             }
@@ -92,16 +67,13 @@ pub(super) fn on_action(action: Action) {
             return;
         }
     }
-    if !click_allowed(&action) {
-        return;
-    }
     // A segment's left click opens the panel (its middle click does what `[strip] middle_click`
     // says: [`on_middle_click`]).
-    if matches!(action, Action::OpenPanel | Action::CycleOutput | Action::CycleInput) {
-        // No anchor: the strip's rect is not ours to know; the flyout uses its default place.
-        return open_flyout(None);
+    if matches!(action, Action::CycleOutput | Action::CycleInput) {
+        return open_panel(crate::calendar::Panel::Audio);
     }
     with_tray(|tray| {
+        tray.osd.hide();
         // Never propagated: COM against a session that can vanish mid-click must not end the loop.
         if let Err(e) = tray.taskbar_action(action) {
             eprintln!("taskbar: {action:?} failed ({e:#})");
@@ -164,10 +136,8 @@ pub(super) fn on_bell_middle_click() {
 /// mute it, or switch it to its next device, with or without a muted stop, as
 /// `[strip] middle_click` says.
 pub(super) fn on_middle_click(flow: Flow) {
-    if !click_allowed(&"middle click") {
-        return;
-    }
     with_tray(|tray| {
+        tray.osd.hide();
         let done = match tray.config.strip.middle_click {
             MiddleClick::Mute => tray.toggle_endpoint_mute(flow),
             MiddleClick::Switch => tray.cycle(flow, false),
@@ -184,9 +154,9 @@ pub(super) fn on_middle_click(flow: Flow) {
 }
 
 /// A click on the plain notification icon. Right click opens the menu ([`context_menu`]); left
-/// click opens the flyout, unless a strip is up — the shell invokes the icon under the strip, so a
+/// click opens the audio panel, unless a strip is up — the shell invokes the icon under the strip, so a
 /// segment's click also arrives here, and the strip's own handler is the one that opens it.
-pub(super) fn on_tray_click(button: usize, packed: isize) {
+pub(super) fn on_tray_click(button: usize) {
     if button == TRAY_CLICK_BATTERY_MENU {
         return battery::menu();
     }
@@ -194,15 +164,12 @@ pub(super) fn on_tray_click(button: usize, packed: isize) {
         println!("tray: left click on the strip — its own handler opens the panel");
         return;
     }
-    if !click_allowed(&"tray click") {
-        return;
-    }
-    let (cx, bottom) = unpack_point(packed);
+    with_tray(|tray| tray.osd.hide());
     if button == 2 {
         // A right click is a menu, as on Windows' own buttons beside it (the clock, the bell).
         return context_menu();
     }
-    open_flyout(Some(flyout::Anchor { cx, bottom }));
+    open_panel(crate::calendar::Panel::Audio);
 }
 
 /// The strip's (and the plain icon's) right-click menu, at the pointer: Windows' sound settings,
@@ -292,13 +259,12 @@ pub(super) fn on_tray_event(event: TrayIconEvent) {
             return;
         }
     }
-    if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, .. } = event {
+    if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = event {
         let code = match button {
             MouseButton::Left => 1,
             MouseButton::Right => 2,
             _ => return,
         };
-        let cx = (rect.position.x + rect.size.width as f64 / 2.0) as i32;
-        post(WM_TRAY_CLICK, code, pack_point(cx, rect.position.y as i32));
+        post(WM_TRAY_CLICK, code, 0);
     }
 }

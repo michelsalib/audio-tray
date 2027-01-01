@@ -13,14 +13,17 @@ pub type Badge = (String, u32, u32);
 pub fn badge(count: u32) -> Option<Badge> {
     // Asked at every tick: the same count within a while is the same badge (the accent and scale
     // seldom change, and are looked up again after).
+    /// What the last badge was for (its count, its fill), when it was looked up, and it.
+    type Last = ((u32, Option<[u8; 3]>), Instant, Option<Badge>);
     thread_local! {
-        static LAST: RefCell<Option<(u32, Instant, Option<Badge>)>> = const { RefCell::new(None) };
+        static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
     }
-    if let Some(badge) = LAST.with(|l| l.borrow().as_ref().filter(|(n, at, _)| *n == count && at.elapsed() < BADGE_FRESH).map(|(.., b)| b.clone())) {
+    let key = (count, FILL.with(std::cell::Cell::get));
+    if let Some(badge) = LAST.with(|l| l.borrow().as_ref().filter(|(k, at, _)| *k == key && at.elapsed() < BADGE_FRESH).map(|(.., b)| b.clone())) {
         return badge;
     }
     let badge = draw_badge(count);
-    LAST.with(|l| *l.borrow_mut() = Some((count, Instant::now(), badge.clone())));
+    LAST.with(|l| *l.borrow_mut() = Some((key, Instant::now(), badge.clone())));
     badge
 }
 
@@ -43,16 +46,31 @@ pub fn focus_pie(done: f32) -> Option<Badge> {
 /// A badge's height, in DIPs.
 const BADGE_H: f32 = 14.0;
 
+thread_local! {
+    /// The badges' fill in place of the accent (the tray's thread draws them all).
+    static FILL: std::cell::Cell<Option<[u8; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Fill the badges with `fill`, or the accent. Whether that is a change.
+pub fn set_badge_fill(fill: Option<[u8; 3]>) -> bool {
+    FILL.with(|f| f.replace(fill) != fill)
+}
+
+/// The taskbar's DPI.
+pub fn taskbar_dpi() -> u32 {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok();
+    tray.map_or(96, |t| unsafe { GetDpiForWindow(t) }).max(96)
+}
+
 /// The badge file `name`, `w` DIPs wide, drawn by `draw` (given the pen, the accent fill and the
 /// figures' ink) at the taskbar's scale, once per look: `<name>-b<fill>-<ink>-<dpi>.png`. A new
 /// look (another colour or scale) clears the old looks' files.
 fn badge_file(name: &str, w: f32, draw: impl FnOnce(&paint::Pen, Color, Color)) -> Option<Badge> {
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok();
-    let dpi = tray.map_or(96, |t| unsafe { GetDpiForWindow(t) }).max(96);
+    let dpi = taskbar_dpi();
     let scale = dpi as f32 / 96.0;
-    let (fill, ink) = badge_colours(Palette::current().accent);
+    let (fill, ink) = badge_colours(FILL.with(std::cell::Cell::get).map_or_else(|| Palette::current().accent, Color::rgb));
     let hex = |c: Color| format!("{:02x}{:02x}{:02x}", (c.0 * 255.0) as u8, (c.1 * 255.0) as u8, (c.2 * 255.0) as u8);
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("audio-tray").join("badges");
     let look = format!("-b{}-{}-{dpi}.png", hex(fill), hex(ink));
@@ -98,13 +116,16 @@ pub fn battery_dot() -> Option<Badge> {
     })
 }
 
-/// A small accent bubble with `count` on the bell's shoulder (the TAP keeps the bell itself a
-/// plain outline meanwhile, so the two do not run together).
+/// A small bubble with `count` on the bell's shoulder; a smaller one in the live style, on a bell kept
+/// an outline.
 fn draw_badge(count: u32) -> Option<Badge> {
     let label = if count > 99 { "99+".to_string() } else { count.to_string() };
-    let w = (BADGE_H + 6.0 * (label.chars().count().max(1) - 1) as f32).round();
-    badge_file(&label.replace('+', "p"), w, |pen, fill, ink| {
-        pen.fill(R::new(0.0, 0.0, w, BADGE_H), BADGE_H / 2.0, fill);
-        pen.text(&label, paint::Font::TinyStrong, R::new(0.0, -0.5, w, BADGE_H), ink, paint::Align::Center);
+    let small = FILL.with(std::cell::Cell::get).is_some();
+    let (h, letter, font) = if small { (12.0, 5.0, paint::Font::Badge) } else { (BADGE_H, 6.0, paint::Font::TinyStrong) };
+    let w = (h + letter * (label.chars().count().max(1) - 1) as f32).round();
+    badge_file(&format!("{}{}", if small { "s" } else { "" }, label.replace('+', "p")), w, |pen, fill, ink| {
+        let r = R::new(0.0, (BADGE_H - h) / 2.0, w, h);
+        pen.fill(r, h / 2.0, fill);
+        pen.text(&label, font, R::new(0.0, r.y - 0.5, w, h), ink, paint::Align::Center);
     })
 }

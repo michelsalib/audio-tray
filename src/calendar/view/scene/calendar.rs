@@ -1,21 +1,23 @@
 //! The calendar card laid out: the date and the world clocks, the month, the next event, the list;
 //! or one event's details. Its height is summed from the same measures it is drawn with.
 
+use super::tile::{EDGE, GAP, INSET, RADIUS};
 use super::*;
 
 /// An event's details at most (shorter when the screen is).
-pub(super) const DETAIL_H: f32 = 480.0;
+pub(super) const DETAIL_H: f32 = 500.0;
 
 /// The calendar card's parts, top to bottom, as [`calendar`] draws them and [`main_height`] sums
-/// them: the date (and the gap under it), the month ([`grid_height`]), the next event and the gap
-/// over it, the list's title and the gap over it, the rows; the gap over the footer.
-pub(super) const DATE_H: f32 = 44.0;
-pub(super) const DATE_GAP: f32 = 14.0;
-pub(super) const HERO_GAP: f32 = 10.0;
-pub(super) const HERO_H: f32 = 76.0;
+/// them: the head ([`head_height`]: the date's tile, the next event's beside it and the clocks under
+/// them), the month ([`grid_height`]), then the list in a tile: the gap over its title, the title,
+/// the rows, the gap over the footer.
+const DATE: f32 = 130.0;
+/// The date's tile alone, the card's width: lower.
+const DATE_WIDE_H: f32 = 84.0;
+const CLOCKS_H: f32 = 20.0;
 pub(super) const LIST_GAP: f32 = 14.0;
-pub(super) const LIST_TITLE_H: f32 = 24.0;
-pub(super) const FOOT_GAP: f32 = 8.0;
+pub(super) const LIST_TITLE_H: f32 = 26.0;
+pub(super) const FOOT_GAP: f32 = 18.0;
 /// The month's title row, its weekdays' row, its weeks, and the gap under it.
 pub(super) const MONTH_TITLE_H: f32 = 32.0;
 pub(super) const WEEKDAYS_H: f32 = 22.0;
@@ -29,16 +31,19 @@ pub(super) fn main_height(input: &Input, rows: usize, hero: bool) -> f32 {
     if input.detail.is_some() {
         return DETAIL_H;
     }
-    let mut h = PAD + DATE_H + DATE_GAP;
-    h += grid_height(input);
-    if hero {
-        h += HERO_GAP + HERO_H;
-    }
+    let mut h = head_height(input, hero) + grid_height(input);
     h += LIST_GAP + LIST_TITLE_H + rows.max(1) as f32 * ROW_H;
     if matches!(input.notice, Notice::Problem(_)) {
         h += PROBLEM_H;
     }
     h + FOOT_GAP + FOOTER_H
+}
+
+/// The head's height, the gap under it included: the clocks take a line of their own when the next
+/// event has the room beside the date.
+pub(super) fn head_height(input: &Input, hero: bool) -> f32 {
+    let clocks = if hero && !input.clocks.is_empty() { CLOCKS_H } else { 0.0 };
+    EDGE + if hero { DATE } else { DATE_WIDE_H } + clocks + GAP
 }
 
 /// The calendar's height and what it shows: its list's rows (fewer on a short screen), and the
@@ -65,36 +70,17 @@ pub(super) fn calendar_plan(input: &Input) -> (f32, usize, bool) {
 pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, hero: bool) -> Option<(R, f32)> {
     let x = card.x + PAD;
     let w = card.w - 2.0 * PAD;
-    let mut y = card.y + PAD;
-
-    // The date and the world clocks.
-    // Hovers here tint the text (a link's), not a plate: plates around short text read as boxes.
-    let today = R::new(x, y, 200.0, 44.0);
-    ink.hit(today, Hit::Today);
-    let lit = ink.lit(Hit::Today);
-    ink.text(R::new(x, y, 200.0, 16.0), input.weekday.clone(), Font::Caption, if lit { Ink::Accent } else { Ink::Text2 }, Align::Left);
-    ink.text(R::new(x, y + 16.0, 220.0, 28.0), input.date.clone(), Font::Big, if lit { Ink::Accent } else { Ink::Text }, Align::Left);
-    let edge = card.right() - PAD + 12.0;
-    if !input.clocks.is_empty() {
-        // On the weekday's line: the big date beneath keeps its room (with two clocks, they ran
-        // into it). At the card's edge, or with the Day/Month switch there, after the weekday (over
-        // the switch, it was cramped).
-        let tw = (text_w(&input.clocks, Font::Caption) + 4.0).min(edge - 12.0 - x - 90.0).max(40.0);
-        let r = if input.switch.is_some() {
-            let after = x + text_w(&input.weekday, Font::Caption) + 16.0;
-            R::new(after, y - 1.0, (edge - 12.0 - after).min(tw), 18.0)
-        } else {
-            R::new(edge - 12.0 - tw, y - 2.0, tw, 18.0)
-        };
-        ink.hit(r, Hit::Clocks);
-        let tint = if ink.lit(Hit::Clocks) { Ink::Accent } else if input.switch.is_some() { Ink::Text3 } else { Ink::Text2 };
-        ink.text(r, input.clocks.clone(), Font::Caption, tint, if input.switch.is_some() { Align::Left } else { Align::Right });
+    let tx = card.x + EDGE;
+    let tw = card.w - 2.0 * EDGE;
+    let hero = input.hero.as_ref().filter(|_| hero);
+    date_tile(ink, R::new(tx, card.y + EDGE, if hero.is_some() { DATE } else { tw }, if hero.is_some() { DATE } else { DATE_WIDE_H }), input, hero.is_none());
+    if let Some(hero) = hero {
+        hero_tile(ink, R::new(tx + DATE + GAP, card.y + EDGE, tw - DATE - GAP, DATE), hero);
+        if !input.clocks.is_empty() {
+            clocks(ink, R::new(x, card.y + EDGE + DATE + 6.0, w, 18.0), input, Align::Left);
+        }
     }
-    if let Some(day) = input.switch {
-        // Centred on the weekday and the date together.
-        switch(ink, card.right() - PAD, y + (DATE_H - 28.0) / 2.0, day);
-    }
-    y += DATE_H + DATE_GAP;
+    let mut y = card.y + head_height(input, hero.is_some());
 
     if let Some(plan) = &input.day {
         return day_body(ink, card, input, plan, y);
@@ -105,32 +91,16 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
         y = days_grid(ink, card, input, y);
     }
 
-    // The next event.
-    if let Some(hero) = input.hero.as_ref().filter(|_| hero) {
-        y += HERO_GAP;
-        let r = R::new(x, y, w, HERO_H);
-        let fill = ink.surface(Hit::Hero, Fill::Raised);
-        ink.draw(r, Draw::Rect { fill, radius: 6.0 });
-        ink.hit(r, Hit::Hero);
-        ink.draw(R::new(r.x + 12.0, r.y + 12.0, 3.0, r.h - 24.0), Draw::Rect { fill: Fill::Rgb(hero.color), radius: 1.5 });
-        let tw = r.w - 40.0 - if hero.joinable { join_w() + 12.0 } else { 0.0 };
-        ink.text(R::new(r.x + 26.0, r.y + 10.0, tw, 16.0), hero.caption.clone(), Font::TinyStrong, Ink::Accent, Align::Left);
-        ink.text(R::new(r.x + 26.0, r.y + 27.0, tw, 20.0), hero.title.clone(), Font::Strong, Ink::Text, Align::Left);
-        ink.text(R::new(r.x + 26.0, r.y + 48.0, tw, 18.0), hero.when.clone(), Font::Caption, Ink::Text2, Align::Left);
-        if hero.joinable {
-            ink.join(r.right() - 12.0, r.y + 25.0, 26.0, Hit::HeroJoin);
-        }
-        y += HERO_H;
-    }
-
     // The rest of the week, or the picked day.
+    ink.plain_tile(R::new(tx, y + 4.0, tw, card.bottom() - FOOTER_H - GAP - y - 4.0));
     y += LIST_GAP;
-    ink.text(R::new(x, y, w, 20.0), input.list_title.clone(), Font::CaptionStrong, Ink::Text2, Align::Left);
+    let (x, w) = (tx + INSET, tw - 2.0 * INSET);
+    ink.text(R::new(x, y, w, 20.0), input.list_title.clone(), Font::CaptionStrong, Ink::Text, Align::Left);
     y += LIST_TITLE_H;
     if matches!(input.notice, Notice::Problem(_)) {
         y = problem_line(ink, input, x, y, w);
     }
-    let area = R::new(card.x, y, card.w, rows.max(1) as f32 * ROW_H);
+    let area = R::new(tx, y, tw, rows.max(1) as f32 * ROW_H);
     let content: f32 = input.rows.iter().map(row_height).sum();
     let max = (content - area.h).max(0.0);
     let scroll = input.list_scroll.clamp(0.0, max);
@@ -138,11 +108,11 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
         empty_line(ink, input, R::new(x, y, w, ROW_H));
     }
     // The when column as wide as its longest label (12-hour times are longer), within reason.
-    let left_w = input.rows.iter().filter(|r| !r.head).map(|r| text_w(&r.left, Font::Caption) + 4.0).fold(76.0, f32::max).min(120.0);
+    let left_w = input.rows.iter().filter(|r| !r.head).map(|r| text_w(&r.left, Font::Caption) + 4.0).fold(40.0, f32::max).min(110.0);
     ink.draw(area, Draw::Clip);
     let mut ry = area.y - scroll;
     for (i, row) in input.rows.iter().enumerate() {
-        let r = R::new(x - 6.0, ry, w + 12.0, row_height(row));
+        let r = R::new(x, ry, w, row_height(row));
         ry += r.h;
         if r.bottom() <= area.y || r.y >= area.bottom() {
             continue;
@@ -153,23 +123,93 @@ pub(super) fn calendar(ink: &mut Layout, card: R, input: &Input, rows: usize, he
             ink.text(R::new(x + w - 120.0, r.y + 6.0, 120.0, 20.0), row.right.clone(), Font::Caption, Ink::Text3, Align::Right);
             continue;
         }
-        ink.plate(r, Hit::Row(i), 4.0);
-        ink.text(R::new(r.x + 6.0, r.y, left_w, r.h), row.left.clone(), Font::Caption, Ink::Text2, Align::Left);
-        ink.draw(R::new(r.x + left_w + 12.0, r.y + 13.0, 6.0, 6.0), Draw::Rect { fill: Fill::Rgb(row.color), radius: 3.0 });
-        let right_w = if row.joinable { join_w() + 8.0 } else if row.right.is_empty() { 0.0 } else { 56.0 };
-        let tx = r.x + left_w + 26.0;
-        ink.text(R::new(tx, r.y, r.right() - tx - 6.0 - right_w, r.h), row.title.clone(), Font::Body, Ink::Text, Align::Left);
-        if row.joinable {
-            ink.join(r.right() - 6.0, r.y + 4.0, 24.0, Hit::Join(i));
-        } else if !row.right.is_empty() {
-            ink.text(R::new(r.right() - 62.0, r.y, 56.0, r.h), row.right.clone(), Font::Caption, Ink::Text3, Align::Right);
-        }
+        ink.text(R::new(x, r.y, left_w, r.h), row.left.clone(), Font::Caption, Ink::Text2, Align::Left);
+        // The event: a block of its calendar's colour.
+        let block = R::new(x + left_w + 8.0, r.y + 2.0, w - left_w - 8.0, r.h - 4.0);
+        event_block(ink, block, row.color, Hit::Row(i), |ink| {
+            let right_w = if row.joinable { join_w() + 4.0 } else if row.right.is_empty() { 0.0 } else { 56.0 };
+            ink.text(R::new(block.x + 12.0, block.y, block.w - 20.0 - right_w, block.h), row.title.clone(), Font::Strong, Ink::Text, Align::Left);
+            if row.joinable {
+                ink.key_pill(R::new(block.right() - 4.0 - join_w(), block.y + 4.0, join_w(), block.h - 8.0), words().join, Hit::Join(i));
+            } else if !row.right.is_empty() {
+                ink.text(R::new(block.right() - 64.0, block.y, 54.0, block.h), row.right.clone(), Font::Caption, Ink::Text2, Align::Right);
+            }
+        });
     }
     ink.draw(area, Draw::Unclip);
     scrollbar(ink, area, content, scroll);
 
     footer(ink, card, '\u{E787}', words().date_settings, input.update);
     Some((area, max))
+}
+
+/// A block of an event's colour, lit under the pointer, a target whole; `lay` puts words on it that
+/// read there.
+fn event_block(ink: &mut Layout, r: R, rgb: [u8; 3], hit: Hit, lay: impl FnOnce(&mut Layout)) {
+    let hue = tile::Hue::of(rgb);
+    ink.draw(r, Draw::Rect { fill: Fill::Rgb(hue.ground()), radius: 10.0 });
+    let before = ink.on.replace(On { words: hue.words(), key: hue.words(), key_words: hue.ground(), plain_art: true });
+    ink.plate(r, hit, 10.0);
+    lay(ink);
+    ink.on = before;
+}
+
+/// The date's tile: its number large, a click goes back to today. `wide`: the weekday and the month
+/// beside the number, and the clocks at the right.
+fn date_tile(ink: &mut Layout, r: R, input: &Input, wide: bool) {
+    // "15 November": the number apart from the month, whichever comes first in the language.
+    let number: String = input.date.split(' ').find(|p| p.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&input.date).to_string();
+    let month = input.date.split(' ').filter(|p| *p != number).collect::<Vec<_>>().join(" ");
+    ink.tile(r, tile::RUST, |ink, _| {
+        ink.plate(r, Hit::Today, RADIUS);
+        if wide {
+            let nw = text_w(&number, Font::Huge).max(66.0);
+            ink.text(R::new(r.x + INSET, r.y, nw, r.h), number, Font::Huge, Ink::Text, Align::Left);
+            let tx = r.x + INSET + nw + 10.0;
+            ink.text(R::new(tx, r.y + 18.0, 130.0, 24.0), input.weekday.clone(), Font::Title, Ink::Text, Align::Left);
+            ink.text(R::new(tx, r.y + 42.0, 130.0, 20.0), month, Font::Body, Ink::Text2, Align::Left);
+            if !input.clocks.is_empty() {
+                let lines: Vec<&str> = input.clocks.split(" · ").collect();
+                let cw = lines.iter().map(|l| text_w(l, Font::Caption)).fold(0.0, f32::max).min(r.right() - INSET - tx - 90.0);
+                let c = R::new(r.right() - INSET - cw, r.y + r.h / 2.0 - lines.len() as f32 * 9.0, cw, lines.len() as f32 * 18.0);
+                ink.plate(R::new(c.x - 8.0, c.y - 4.0, c.w + 16.0, c.h + 8.0), Hit::Clocks, 8.0);
+                for (n, line) in lines.into_iter().enumerate() {
+                    ink.text(R::new(c.x, c.y + n as f32 * 18.0, c.w, 18.0), line, Font::Caption, Ink::Text2, Align::Right);
+                }
+            }
+        } else {
+            let w = r.w - INSET - 6.0;
+            ink.text(R::new(r.x + INSET, r.y + 12.0, w, 18.0), input.weekday.clone(), Font::CaptionStrong, Ink::Text, Align::Left);
+            ink.text(R::new(r.x + INSET, r.y + 34.0, w, 62.0), number, Font::Huge, Ink::Text, Align::Left);
+            ink.text(R::new(r.x + INSET, r.y + 98.0, w, 20.0), month, Font::Body, Ink::Text2, Align::Left);
+        }
+    });
+}
+
+/// The next event's tile: how soon, its title on two lines when it needs them, when, and Join.
+fn hero_tile(ink: &mut Layout, r: R, hero: &Hero) {
+    ink.tile(r, tile::PEACH, |ink, _| {
+        ink.plate(r, Hit::Hero, RADIUS);
+        let (x, w) = (r.x + INSET, r.w - 2.0 * INSET);
+        // Which calendar it is from.
+        ink.draw(R::new(x, r.y + 16.0, 8.0, 8.0), Draw::Rect { fill: Fill::Rgb(hero.color), radius: 4.0 });
+        ink.text(R::new(x + 14.0, r.y + 11.0, w - 14.0, 18.0), hero.caption.clone(), Font::CaptionStrong, Ink::Text, Align::Left);
+        let two = text_w(&hero.title, Font::Title) > w;
+        let title_h = if two { 48.0 } else { 26.0 };
+        ink.text(R::new(x, r.y + 31.0, w, title_h), hero.title.clone(), if two { Font::TitleWrap } else { Font::Title }, Ink::Text, Align::Left);
+        ink.text(R::new(x, r.y + 31.0 + title_h, w, 18.0), hero.when.clone(), Font::Caption, Ink::Text2, Align::Left);
+        if hero.joinable {
+            ink.key_pill(R::new(x, r.bottom() - 32.0, w, 26.0), words().join, Hit::HeroJoin);
+        }
+    });
+}
+
+/// The world clocks' line, a link to where they are chosen.
+fn clocks(ink: &mut Layout, r: R, input: &Input, align: Align) {
+    let r = R::new(r.x, r.y, (text_w(&input.clocks, Font::Caption) + 4.0).min(r.w), r.h);
+    ink.hit(r, Hit::Clocks);
+    let tint = if ink.lit(Hit::Clocks) { Ink::Text } else { Ink::Text2 };
+    ink.text(r, input.clocks.clone(), Font::Caption, tint, align);
 }
 
 /// A row's height in the list: a day's heading is shorter.
@@ -202,23 +242,23 @@ pub(super) fn empty_line(ink: &mut Layout, input: &Input, line: R) {
     }
 }
 
-/// The header's Day/Month switch, its right edge at `right`: the view shown in the accent.
-fn switch(ink: &mut Layout, right: f32, y: f32, day: bool) {
+/// The Day/Month switch, its right edge at `right`: the view shown filled. Returns its left edge.
+fn switch(ink: &mut Layout, right: f32, y: f32, day: bool) -> f32 {
     let t = words();
     let half = (text_w(t.day_view, Font::CaptionStrong).max(text_w(t.month_view, Font::CaptionStrong)) + 20.0).max(48.0);
     let whole = R::new(right - 2.0 * half - 4.0, y, 2.0 * half + 4.0, 28.0);
-    ink.draw(whole, Draw::Outline { ink: Ink::Text3, radius: 6.0 });
+    ink.draw(whole, Draw::Rect { fill: Fill::Raised, radius: 14.0 });
     for (n, (label, hit, on)) in [(t.day_view, Hit::ShowDay, day), (t.month_view, Hit::ShowMonth, !day)].into_iter().enumerate() {
         let r = R::new(whole.x + 2.0 + n as f32 * half, y + 2.0, half, 24.0);
         if on {
-            let fill = ink.accent(hit);
-            ink.draw(r, Draw::Rect { fill, radius: 4.0 });
+            ink.draw(r, Draw::Rect { fill: Fill::Rgb(tile::RUST.ground()), radius: 12.0 });
             ink.hit(r, hit);
         } else {
-            ink.plate(r, hit, 4.0);
+            ink.plate(r, hit, 12.0);
         }
-        ink.text(r, label, if on { Font::CaptionStrong } else { Font::Caption }, if on { Ink::OnAccent } else { Ink::Text }, Align::Center);
+        ink.text(r, label, if on { Font::CaptionStrong } else { Font::Caption }, if on { Ink::Rgba(tile::RUST.words(), 255) } else { Ink::Text }, Align::Center);
     }
+    whole.x
 }
 
 /// A day cell's height and its circle's size, for the grid.
@@ -242,7 +282,7 @@ pub(super) fn grid_height(input: &Input) -> f32 {
 pub(super) fn days_grid(ink: &mut Layout, card: R, input: &Input, y: f32) -> f32 {
     let x = card.x + PAD;
     let w = card.w - 2.0 * PAD;
-    let mut y = month_title_row(ink, card, &input.month_title, y);
+    let mut y = month_title_row(ink, card, input, &input.month_title, y);
     // Week numbers in a narrow column of their own, before Monday (or the week's first day).
     let numbers = if input.week_numbers.is_empty() { 0.0 } else { 22.0 };
     let gx = x + numbers;
@@ -261,14 +301,14 @@ pub(super) fn days_grid(ink: &mut Layout, card: R, input: &Input, y: f32) -> f32
     y + WEEKS * cell_h + GRID_GAP
 }
 
-/// The month's (or the day's) title and the arrows to the month (or week) before and after.
-/// Returns where it ends.
-pub(super) fn month_title_row(ink: &mut Layout, card: R, title: &str, y: f32) -> f32 {
+/// The month's (or the day's) title, the Day/Month switch, and the arrows to the month (or week)
+/// before and after. Returns where it ends.
+pub(super) fn month_title_row(ink: &mut Layout, card: R, input: &Input, title: &str, y: f32) -> f32 {
     let x = card.x + PAD;
-    let w = card.w - 2.0 * PAD;
-    ink.text(R::new(x, y, w - 72.0, 28.0), title, Font::Strong, Ink::Text, Align::Left);
     let next = R::new(card.right() - PAD - 28.0, y, 28.0, 28.0);
-    let prev = R::new(next.x - 32.0, y, 28.0, 28.0);
+    let prev = R::new(next.x - 30.0, y, 28.0, 28.0);
+    let left = input.switch.map_or(prev.x, |day| switch(ink, prev.x - 6.0, y, day));
+    ink.text(R::new(x, y, left - 6.0 - x, 28.0), title, Font::Strong, Ink::Text, Align::Left);
     ink.plate(prev, Hit::Prev, prev.h / 2.0);
     ink.glyph(prev, '\u{E76B}', Font::IconSmall, Ink::Text2);
     ink.plate(next, Hit::Next, next.h / 2.0);
@@ -276,24 +316,24 @@ pub(super) fn month_title_row(ink: &mut Layout, card: R, title: &str, y: f32) ->
     y + MONTH_TITLE_H
 }
 
-/// A day in cell `r`: its number in a circle `d` across (the accent's today, ringed when picked),
+/// A day in cell `r`: its number in a circle `d` across (the date tile's colour today, ringed when picked),
 /// and a mark under it when it is busy.
 pub(super) fn day_cell(ink: &mut Layout, r: R, cell: &DayCell, d: f32) {
     let circle = R::new(r.x + (r.w - d) / 2.0, r.y + 2.0, d, d);
     if cell.today {
-        ink.draw(circle, Draw::Rect { fill: Fill::Accent, radius: d / 2.0 });
+        ink.draw(circle, Draw::Rect { fill: Fill::Rgb(tile::RUST.ground()), radius: d / 2.0 });
     } else if ink.lit(Hit::Day(cell.day)) {
         ink.draw(circle, Draw::Rect { fill: Fill::Hover, radius: d / 2.0 });
     }
     if cell.selected && !cell.today {
         ink.draw(circle, Draw::Outline { ink: Ink::Accent, radius: d / 2.0 });
     }
-    let color = if cell.today { Ink::OnAccent } else if cell.dim { Ink::Text3 } else { Ink::Text };
+    let color = if cell.today { Ink::Rgba(tile::RUST.words(), 255) } else if cell.dim { Ink::Text3 } else { Ink::Text };
     ink.text(circle, cell.label.clone(), Font::Body, color, Align::Center);
     if cell.busy > 0 {
         let bw = if cell.busy > 1 { 10.0 } else { 4.0 };
         let mark = R::new(r.x + (r.w - bw) / 2.0, (circle.bottom() + 3.0).min(r.bottom() - 4.0), bw, 4.0);
-        ink.draw(mark, Draw::Rect { fill: if cell.today { Fill::Accent } else { Fill::Mark }, radius: 2.0 });
+        ink.draw(mark, Draw::Rect { fill: if cell.today { Fill::Rgb(tile::RUST.themed(ink.look.1).mark()) } else { Fill::Mark }, radius: 2.0 });
     }
     ink.hit(r, Hit::Day(cell.day));
 }
@@ -310,13 +350,16 @@ pub(super) fn detail_card(ink: &mut Layout, card: R, d: &Detail) {
     y += 44.0;
 
     // The title whole, on two lines when it needs them.
-    let two = text_w(&d.title, Font::Title) > w - 16.0;
+    let two = text_w(&d.title, Font::Title) > w - 2.0 * INSET;
     let title_h = if two { 48.0 } else { 24.0 };
-    ink.draw(R::new(x, y + 2.0, 4.0, 38.0 + title_h), Draw::Rect { fill: Fill::Rgb(d.color), radius: 2.0 });
-    ink.text(R::new(x + 16.0, y, w - 16.0, title_h), d.title.clone(), if two { Font::TitleWrap } else { Font::Title }, Ink::Text, Align::Left);
-    ink.text(R::new(x + 16.0, y + title_h + 2.0, w - 16.0, 20.0), d.when.clone(), Font::Body, Ink::Text2, Align::Left);
-    ink.text(R::new(x + 16.0, y + title_h + 22.0, w - 16.0, 18.0), d.soon.clone(), Font::Caption, Ink::Accent, Align::Left);
-    y += 58.0 + title_h;
+    let head = R::new(card.x + EDGE, y, card.w - 2.0 * EDGE, title_h + 68.0);
+    ink.tile(head, tile::Hue::of(d.color), |ink, _| {
+        let (x, w) = (head.x + INSET, head.w - 2.0 * INSET);
+        ink.text(R::new(x, y + 12.0, w, title_h), d.title.clone(), if two { Font::TitleWrap } else { Font::Title }, Ink::Text, Align::Left);
+        ink.text(R::new(x, y + title_h + 14.0, w, 20.0), d.when.clone(), Font::Body, Ink::Text2, Align::Left);
+        ink.text(R::new(x, y + title_h + 35.0, w, 18.0), d.soon.clone(), Font::CaptionStrong, Ink::Text, Align::Left);
+    });
+    y = head.bottom() + 16.0;
 
     let line = |ink: &mut Layout, y: &mut f32, glyph: char, text: &str, h: f32| {
         ink.glyph(R::new(x, *y, 16.0, 20.0), glyph, Font::IconSmall, Ink::Text2);

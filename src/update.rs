@@ -41,7 +41,7 @@ pub fn pending_version() -> Option<String> {
 }
 
 /// Record that version `v` has been staged on disk (called by the background check on a
-/// successful update, and by the `--flyout update` dev preview to fake one).
+/// successful update, and by the `--calendar audio update` dev preview to fake one).
 pub fn set_pending_version(v: impl Into<String>) {
     if let Ok(mut g) = PENDING.lock() {
         *g = Some(v.into());

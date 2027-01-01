@@ -131,9 +131,18 @@ pub fn from_filetime(ticks: i64) -> i64 {
     ticks / 10_000_000 - WINDOWS_EPOCH
 }
 
+/// Now on the local clock, in seconds.
+pub fn now_local() -> i64 {
+    Local.to_local(now())
+}
+
 /// Today's day number on the local clock.
+pub fn today_number() -> u16 {
+    civil_from_days(today()).2 as u16
+}
+
 pub fn today() -> i32 {
-    day_of(Local.to_local(now()))
+    day_of(now_local())
 }
 
 /// Seconds since the epoch of `YYYY-MM-DD[THH:MM[:SS[.fff]]][Z|±HH:MM]` (RFC 3339 and the shapes

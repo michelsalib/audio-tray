@@ -2,6 +2,7 @@
 //! direction, and read per-device properties (friendly name, form factor, volume, mute,
 //! peak level). Switching itself lives in [`super::switch`] (plan §6).
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -164,9 +165,22 @@ impl Flow {
     }
 }
 
+/// A device whose name could not be read.
+const UNNAMED: &str = "(unknown)";
+
+/// What was read for each direction, and the [`super::notify::generation`] it was read at.
+type Kept<T> = RefCell<[Option<(u64, T)>; 2]>;
+
 /// The WASAPI endpoint state, both directions. COM must be initialized on the calling thread.
 pub struct WasapiBackend {
     enumerator: IMMDeviceEnumerator,
+    /// The devices as last listed. Asking Windows takes 2 to 8 ms each, which the audio card's opening waits for.
+    listed: Kept<Vec<Device>>,
+    /// The defaults (3 to 15 ms to ask).
+    defaults: Kept<Option<DeviceId>>,
+    /// The volume controls opened under a generation, kept as the lists are: opening one takes
+    /// 2 to 5 ms, and a card asks each for its level, then to be told when it moves.
+    volumes: RefCell<(u64, Vec<(DeviceId, IAudioEndpointVolume)>)>,
 }
 
 impl WasapiBackend {
@@ -174,7 +188,7 @@ impl WasapiBackend {
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
                 .context("create IMMDeviceEnumerator")?;
-        Ok(Self { enumerator })
+        Ok(Self { enumerator, listed: RefCell::default(), defaults: RefCell::default(), volumes: RefCell::default() })
     }
 
     /// Move the default endpoint of one direction by `by` (a signed fraction of full scale) and
@@ -201,6 +215,20 @@ impl WasapiBackend {
 
     /// Active endpoints for a direction (output = render, input = capture).
     pub fn enumerate_flow(&self, flow: Flow) -> Result<Vec<Device>> {
+        // Before reading: a change meanwhile leaves the list out of date, not taken for the new one.
+        let generation = super::notify::generation();
+        if let Some((read_at, devices)) = &self.listed.borrow()[flow as usize] {
+            if generation == Some(*read_at) {
+                return Ok(devices.clone());
+            }
+        }
+        let devices = self.read_flow(flow)?;
+        // A name that could not be read is asked for again.
+        self.listed.borrow_mut()[flow as usize] = generation.filter(|_| devices.iter().all(|d| d.friendly_name != UNNAMED)).map(|g| (g, devices.clone()));
+        Ok(devices)
+    }
+
+    fn read_flow(&self, flow: Flow) -> Result<Vec<Device>> {
         unsafe {
             let collection = self
                 .enumerator
@@ -218,17 +246,29 @@ impl WasapiBackend {
 
     /// Current default endpoint (eConsole role) for a direction, if one is set.
     pub fn default_of(&self, flow: Flow) -> Result<Option<DeviceId>> {
-        unsafe {
-            match self.enumerator.GetDefaultAudioEndpoint(flow.data_flow(), eConsole) {
-                Ok(device) => Ok(Some(DeviceId(take_pwstr(device.GetId().context("GetId")?)?))),
-                Err(_) => Ok(None),
+        let generation = super::notify::generation();
+        if let Some((read_at, id)) = &self.defaults.borrow()[flow as usize] {
+            if generation == Some(*read_at) {
+                return Ok(id.clone());
             }
         }
+        let id = unsafe {
+            match self.enumerator.GetDefaultAudioEndpoint(flow.data_flow(), eConsole) {
+                Ok(device) => Some(DeviceId(take_pwstr(device.GetId().context("GetId")?)?)),
+                Err(_) => None,
+            }
+        };
+        // None can be a service not answering yet: asked for again.
+        self.defaults.borrow_mut()[flow as usize] = generation.filter(|_| id.is_some()).map(|g| (g, id.clone()));
+        Ok(id)
     }
 
     /// Make an endpoint (either direction; the id encodes it) the default for all three roles.
     pub fn set_default_of(&self, id: &DeviceId) -> Result<()> {
-        super::switch::set_default(id)
+        let set = super::switch::set_default(id);
+        // Failed half-way or not, the default may have moved.
+        super::notify::changed();
+        set
     }
 
     /// Resolve an endpoint by its id string.
@@ -238,15 +278,39 @@ impl WasapiBackend {
             .with_context(|| format!("GetDevice({})", id.0))
     }
 
-    /// Activate the volume/mute control for a specific endpoint.
+    /// The volume/mute control of a specific endpoint: the one kept while it still answers (the audio
+    /// service can restart without a word), else opened.
     fn endpoint_volume(&self, id: &DeviceId) -> Result<IAudioEndpointVolume> {
+        let generation = super::notify::generation();
+        let kept = {
+            let volumes = self.volumes.borrow();
+            volumes.1.iter().find(|(of, _)| generation == Some(volumes.0) && of == id).map(|(_, v)| v.clone())
+        };
+        if let Some(kept) = kept.filter(|v| unsafe { v.GetMute() }.is_ok()) {
+            return Ok(kept);
+        }
         let device = self.device_by_id(id)?;
-        unsafe { device.Activate(CLSCTX_ALL, None) }.context("activate IAudioEndpointVolume")
+        let opened: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None) }.context("activate IAudioEndpointVolume")?;
+        if let Some(generation) = generation {
+            let mut volumes = self.volumes.borrow_mut();
+            if volumes.0 != generation {
+                *volumes = (generation, Vec::new());
+            }
+            volumes.1.retain(|(of, _)| of != id);
+            volumes.1.push((id.clone(), opened.clone()));
+        }
+        Ok(opened)
     }
 
     /// Master volume of a specific endpoint, 0.0..=1.0.
     pub fn volume_of(&self, id: &DeviceId) -> Result<f32> {
         unsafe { self.endpoint_volume(id)?.GetMasterVolumeLevelScalar() }.context("get volume")
+    }
+
+    /// An endpoint's volume and whether it is muted, in one opening of its control.
+    pub fn level_of(&self, id: &DeviceId) -> Result<(f32, bool)> {
+        let endpoint = self.endpoint_volume(id)?;
+        unsafe { Ok((endpoint.GetMasterVolumeLevelScalar().context("get volume")?, endpoint.GetMute().context("get mute")?.as_bool())) }
     }
 
     /// Set the master volume of a specific endpoint (clamped to 0.0..=1.0).
@@ -314,7 +378,7 @@ impl WasapiBackend {
             Ok(Device {
                 id,
                 friendly_name: prop_string(&store, &PKEY_Device_FriendlyName)
-                    .unwrap_or_else(|| "(unknown)".to_string()),
+                    .unwrap_or_else(|| UNNAMED.to_string()),
                 form_factor: read_form_factor(&store),
                 container_id: prop_string(&store, &CONTAINER_ID),
             })

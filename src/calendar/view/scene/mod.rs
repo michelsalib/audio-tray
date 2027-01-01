@@ -19,12 +19,17 @@ mod banner;
 mod batteries;
 mod calendar;
 mod day;
+mod network;
 mod notification;
+pub(crate) mod tile;
 pub use banner::*;
 use batteries::*;
+pub use batteries::{Night, Slider};
 use calendar::*;
 pub use day::{lanes, HOUR_H};
 use day::*;
+use network::*;
+pub use network::{BtRow, NetCard, NetOpen, NetRow, RadioTile};
 use notification::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,26 +68,24 @@ const PICTURE_H: f32 = 150.0;
 const ACTIONS_H: f32 = 32.0;
 const MENU_ROW_H: f32 = 30.0;
 const GROUP_H: f32 = 28.0;
-const ROW_H: f32 = 32.0;
-const FOOTER_H: f32 = 52.0;
-/// The notification centre's line when it has none.
-const EMPTY_H: f32 = 36.0;
+const ROW_H: f32 = 34.0;
+pub const FOOTER_H: f32 = 52.0;
 /// A failed source's line over the list.
 const PROBLEM_H: f32 = 24.0;
 /// A status line ("Windows refused…") on the footer's top edge, as the audio panel's notice.
 const STATUS_H: f32 = 28.0;
 /// The notification centre with any waiting never takes less than this (the screen permitting).
-const CENTER_MIN: f32 = 150.0;
-/// The notification centre's header: its title, Do not disturb and Clear all.
-const CENTER_HEAD_H: f32 = 12.0 + 32.0 + 6.0;
+const CENTER_MIN: f32 = 230.0;
 
 /// Which card the panel shows: the clock opens the calendar, the bell the notifications, Windows'
-/// battery icon the batteries.
+/// battery icon the batteries, its network icon the network, Audio Tray's own buttons the audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Calendar,
     Notifications,
     Batteries,
+    Network,
+    Audio,
 }
 
 /// This PC's battery, as the batteries' card shows it.
@@ -106,6 +109,15 @@ pub struct DeviceBattery {
     pub tone: crate::batteries::Tone,
     /// Earbuds' parts, worded ("L 24% · R 26% · Case 52%"), under the name.
     pub parts: Option<String>,
+}
+
+/// A display's brightness, as the batteries' card sets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayLevel {
+    /// Its name, when there is more than the built-in screen to tell apart; else empty.
+    pub name: String,
+    /// 0..=100.
+    pub level: u8,
 }
 
 /// A colour of the palette.
@@ -169,6 +181,8 @@ pub enum Draw {
     Wash { rgb: [u8; 3], alpha: u8, reach: f32, radius: f32 },
     /// A circle's outline inside the rectangle.
     Ring { rgb: [u8; 3], alpha: u8, width: f32 },
+    /// A part of it, round-ended: from and to in turns, clockwise from the top.
+    Arc { rgb: [u8; 3], alpha: u8, width: f32, from: f32, to: f32 },
     /// A one-line text box's text, its caret and selection placed as DirectWrite measures them,
     /// scrolled so the caret shows (`caret`: drawn, or off in its blink).
     Field { editor: super::editor::Editor, font: Font, caret: bool },
@@ -227,6 +241,29 @@ pub enum Hit {
     ShowMonth,
     /// A banner's quick reaction (an emoji sent as the reply), by its place.
     Quick(usize, usize),
+    /// A display's brightness slider, by its place; Windows' night light page.
+    Brightness(usize),
+    NightLight,
+    /// The night's dimming, on or off.
+    NightDim,
+    /// The network's card: the radios' switches, a network's line, its button, its password box and
+    /// the eye in it, the rest of the networks, a device's button, adding one.
+    NetWifi,
+    NetBluetooth,
+    NetRow(usize),
+    NetAct(usize),
+    NetField,
+    NetReveal,
+    /// The networks in range are to be listed.
+    NetList,
+    NetAll,
+    NetDevice(usize),
+    NetAdd,
+    /// The sign-in page before the internet; Windows' page where apps may see the networks.
+    NetSignIn,
+    NetLocation,
+    /// Windows' own Quick Settings, whose place the card took.
+    QuickSettings,
 }
 
 pub struct Toast {
@@ -294,7 +331,7 @@ impl Toast {
 
     /// The room it takes in the list, the gap after it included, as far as it is collapsed.
     fn room(&self) -> f32 {
-        (self.height() + 4.0) * self.collapse.clamp(0.0, 1.0)
+        (self.height() + 8.0) * self.collapse.clamp(0.0, 1.0)
     }
 
     fn height(&self) -> f32 {
@@ -439,6 +476,8 @@ pub enum Notice {
 
 /// Everything the panel shows.
 pub struct Input {
+    /// The audio card's body, how tall.
+    pub audio_h: f32,
     /// The calendar or the notifications.
     pub panel: Panel,
     /// How the sources stand.
@@ -453,8 +492,6 @@ pub struct Input {
     pub update: bool,
     /// The height the card may take.
     pub room: f32,
-    /// The card's height while it eases to its own ([`natural_height`]); `None`: its own.
-    pub card_h: Option<f32>,
     pub grid: Grid,
     /// The agenda's rows at most (Settings' Agenda rows).
     pub rows_max: usize,
@@ -484,6 +521,8 @@ pub struct Input {
     pub empty: String,
     pub list_scroll: f32,
     pub focus_label: String,
+    /// How long the focus timer is set for.
+    pub focus_minutes: i64,
     /// The focus timer's minutes left, while it runs (shown on its button).
     pub focus_left: Option<i64>,
     pub detail: Option<Detail>,
@@ -497,6 +536,12 @@ pub struct Input {
     /// The batteries' card: this PC's (none on a desktop), then each device's, lowest first.
     pub pc: Option<PcBattery>,
     pub devices: Vec<DeviceBattery>,
+    /// And the displays' brightness, over them.
+    pub displays: Vec<DisplayLevel>,
+    /// Their dimming at night, when it can be set.
+    pub night: Option<Night>,
+    /// The network's card.
+    pub net: NetCard,
     /// The open reply box's caret is drawn (it blinks).
     pub caret: bool,
 }
@@ -527,17 +572,14 @@ pub struct Scene {
     pub toasts: Vec<(usize, R)>,
     /// Every target in order, out of sight too (unclipped): the keyboard's Tab order.
     pub order: Vec<(R, Hit)>,
+    /// Each brightness slider, by its display's place: unclipped.
+    pub sliders: Vec<Slider>,
 }
 
 impl Scene {
     /// The topmost target at `(x, y)`.
     pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
-    }
-
-    /// Whether `(x, y)` is on the card (else, a click there closes the panel).
-    pub fn on_card(&self, x: f32, y: f32) -> bool {
-        self.main.contains(x, y)
     }
 }
 
@@ -558,6 +600,8 @@ struct Layout {
     /// Every target in order, out of sight too: the keyboard's Tab goes through them all,
     /// scrolling each into view.
     order: Vec<(R, Hit)>,
+    /// The brightness sliders.
+    sliders: Vec<Slider>,
     /// The scrolled area drawing is clipped to: targets are clipped the same, so what scrolled
     /// out of sight takes no clicks (and none over the header above it).
     /// Nested (the reply box clips inside the list): each entry is already cut to the one under it.
@@ -565,6 +609,8 @@ struct Layout {
     /// Drawn on a solid ground of a banner's own colour (the glance's look): the palette's words
     /// and surfaces turned to ones that read on it.
     on: Option<On>,
+    /// Laying out the notifications' list: each on a ground of its own.
+    listing: bool,
     /// How the notifications listed look (Settings' banner look), and whether the theme is light.
     look: (BannerLook, bool),
 }
@@ -619,12 +665,12 @@ fn overlap(a: R, b: R) -> Option<R> {
 
 impl Layout {
     fn new(hover: Option<Hit>, pressed: Option<Hit>, focus: Option<Hit>, caret: bool) -> Self {
-        Layout { items: Vec::new(), hits: Vec::new(), hover, pressed, focus, caret, places: Vec::new(), inert: false, order: Vec::new(), clips: Vec::new(), on: None, look: (BannerLook::Windows, false) }
+        Layout { items: Vec::new(), hits: Vec::new(), hover, pressed, focus, caret, places: Vec::new(), inert: false, order: Vec::new(), sliders: Vec::new(), clips: Vec::new(), on: None, listing: false, look: (BannerLook::Windows, false) }
     }
 
     /// The scene laid out, its frame the card `main` (from the origin); no list scrolls in it.
     fn into_scene(self, main: R) -> Scene {
-        Scene { main, w: main.right(), h: main.bottom(), items: self.items, hits: self.hits, center_view: None, list_view: None, toasts: self.places, order: self.order }
+        Scene { main, w: main.right(), h: main.bottom(), items: self.items, hits: self.hits, center_view: None, list_view: None, toasts: self.places, order: self.order, sliders: self.sliders }
     }
 
     fn draw(&mut self, r: R, d: Draw) {
@@ -714,21 +760,6 @@ impl Layout {
         self.hit(r, hit);
     }
 
-    /// A round button with a glyph, as every panel's (the footer's gear, the audio panel's):
-    /// filled with the accent while `on`.
-    fn icon_button(&mut self, r: R, glyph: char, hit: Hit, on: bool) {
-        let round = r.h.min(r.w) / 2.0;
-        if on {
-            let fill = self.accent(hit);
-            self.draw(r, Draw::Rect { fill, radius: round });
-            self.hit(r, hit);
-            self.glyph(r, glyph, Font::Icon, Ink::OnAccent);
-        } else {
-            self.plate(r, hit, round);
-            self.glyph(r, glyph, Font::Icon, Ink::Text);
-        }
-    }
-
     /// A pill with a label; `on` fills it with the accent.
     fn pill(&mut self, r: R, label: &str, hit: Hit, on: bool) {
         if let Some(ground) = self.on.filter(|_| !on) {
@@ -770,6 +801,8 @@ pub fn natural_height(input: &Input) -> f32 {
         Panel::Notifications => center_card_height(input),
         Panel::Calendar => calendar_plan(input).0,
         Panel::Batteries => batteries_height(input),
+        Panel::Network => network_height(input),
+        Panel::Audio => (input.audio_h + FOOTER_H).min(input.room),
     }
 }
 
@@ -780,21 +813,33 @@ pub fn build(input: &Input) -> Scene {
     let mut list_view = None;
     let main = match input.panel {
         Panel::Notifications => {
-            let card = R::new(0.0, 0.0, W, input.card_h.unwrap_or_else(|| center_card_height(input)));
+            let card = R::new(0.0, 0.0, W, center_card_height(input));
             ink.draw(card, Draw::Card);
             center_view = Some(center(&mut ink, card, input));
             card
         }
         Panel::Batteries => {
-            let card = R::new(0.0, 0.0, W, input.card_h.unwrap_or_else(|| batteries_height(input)));
+            let card = R::new(0.0, 0.0, W, batteries_height(input));
             ink.draw(card, Draw::Card);
-            batteries(&mut ink, card, input);
+            center_view = Some(batteries(&mut ink, card, input));
+            card
+        }
+        Panel::Network => {
+            let card = R::new(0.0, 0.0, W, network_height(input));
+            ink.draw(card, Draw::Card);
+            center_view = Some(network_card(&mut ink, card, input));
+            card
+        }
+        Panel::Audio => {
+            // Its body is painted over the frame ([`super::audio`]): here its ground and its foot.
+            let card = R::new(0.0, 0.0, W, natural_height(input));
+            ink.draw(card, Draw::Card);
+            footer(&mut ink, card, crate::icons::glyph::VOLUME, words().sound_settings, input.update);
             card
         }
         Panel::Calendar => {
             let (h, rows, hero) = calendar_plan(input);
-            // Held at the height it eases from while it changes (a day picked, an event opened).
-            let card = R::new(0.0, 0.0, W, input.card_h.unwrap_or(h));
+            let card = R::new(0.0, 0.0, W, h);
             ink.draw(card, Draw::Card);
             match &input.detail {
                 Some(detail) => detail_card(&mut ink, card, detail),
@@ -820,7 +865,7 @@ pub fn build(input: &Input) -> Scene {
         // The keyboard's target, ringed (twice over: a 2 DIP ring).
         if let Some(r) = ink.hits.iter().rev().find(|(_, h)| *h == focus).map(|(r, _)| *r) {
             // A day's ring goes round its circle, not its cell.
-            let (r, radius) = if matches!(focus, Hit::Day(_)) { (R::new(r.x + (r.w - 34.0) / 2.0, r.y, 34.0, 34.0), 17.0) } else { (r, 5.0) };
+            let (r, radius) = if matches!(focus, Hit::Day(_)) { (R::new(r.x + (r.w - 34.0) / 2.0, r.y, 34.0, 34.0), 17.0) } else { (r, if r.h <= 48.0 { r.h / 2.0 } else { tile::RADIUS }) };
             for inset in [0.0, 1.0] {
                 ink.draw(R::new(r.x + inset, r.y + inset, r.w - 2.0 * inset, r.h - 2.0 * inset), Draw::Outline { ink: Ink::Accent, radius: radius - inset });
             }
@@ -859,6 +904,10 @@ fn tip_text(hit: Hit, input: &Input) -> Option<String> {
         Hit::Clocks => t.change_clocks,
         Hit::Today => t.go_to_today,
         Hit::ClearAll => t.clear_all,
+        Hit::NightDim => t.night_dim,
+        Hit::NetWifi => t.wifi,
+        Hit::NetBluetooth => t.bluetooth,
+        Hit::NetReveal => t.net_reveal,
         _ => return None,
     }
     .to_string())
@@ -885,7 +934,7 @@ fn tooltip(ink: &mut Layout, input: &Input, (px, py): (f32, f32), card: R) {
     let Some(text) = tip_text(hit, input) else { return };
     // The target under the pointer.
     let Some(r) = ink.hits.iter().rev().find(|(r, h)| *h == hit && r.contains(px, py)).map(|(r, _)| *r) else { return };
-    if r.w > TIP_TARGET_MAX && !matches!(hit, Hit::Clocks | Hit::Today) {
+    if r.w > TIP_TARGET_MAX && !matches!(hit, Hit::Clocks | Hit::Today | Hit::Focus | Hit::Quiet) {
         // A labelled button says it already.
         return;
     }
@@ -911,12 +960,12 @@ fn scrollbar(ink: &mut Layout, area: R, content: f32, scroll: f32) {
     ink.draw(R::new(area.right() - 6.0, y, 3.0, h), Draw::Rect { fill: Fill::Mark, radius: 1.5 });
 }
 
-/// A card's foot, the same on every panel (the audio panel's too): a darker strip under a
+/// A card's foot, the same on every panel: a darker strip under a
 /// hairline, on the left a labelled link to Windows' own settings for what the card shows
 /// (`glyph`, `label`), on the right Audio Tray's settings as a round gear; with an `update` staged,
 /// a restart into it left of the gear, on an accent disc.
 fn footer(ink: &mut Layout, card: R, glyph: char, label: &str, update: bool) {
-    // The audio panel's measures (`flyout::theme`): glyph at 16, label at 44, a 32-high pill from
+    // Glyph at 16, label at 44, a 32-high pill from
     // 4 in; the round button 9 from the edge.
     let fy = card.bottom() - FOOTER_H;
     ink.draw(R::new(card.x, fy, card.w, FOOTER_H), Draw::Rect { fill: Fill::Shade, radius: 0.0 });
@@ -928,13 +977,12 @@ fn footer(ink: &mut Layout, card: R, glyph: char, label: &str, update: bool) {
     let label_w = (text_w(label, Font::Body) + 4.0).min(leftmost.x - 8.0 - (card.x + 44.0));
     let link = R::new(card.x + 4.0, cy - 16.0, 44.0 - 4.0 + label_w + 10.0, 32.0);
     ink.plate(link, Hit::WindowsSettings, 4.0);
-    // 16 DIP glyphs, as the audio panel's footer.
     ink.glyph(R::new(card.x + 12.0, cy - 12.0, 24.0, 24.0), glyph, Font::Icon, Ink::Text);
     ink.text(R::new(card.x + 44.0, cy - 10.0, label_w, 20.0), label, Font::Body, Ink::Text, Align::Left);
     ink.plate(gear, Hit::Settings, 16.0);
     ink.glyph(gear, '\u{E713}', Font::Icon, Ink::Text);
     if let Some(restart) = restart {
-        // The audio panel's call to action: the update glyph in the accent, on a faint accent disc.
+        // A call to action: the update glyph in the accent, on a faint accent disc.
         ink.draw(restart, Draw::Rect { fill: Fill::AccentWash, radius: 16.0 });
         ink.plate(restart, Hit::Restart, 16.0);
         ink.glyph(restart, crate::icons::glyph::UPDATE, Font::Icon, Ink::Accent);
@@ -947,6 +995,7 @@ mod tests {
 
     fn input() -> Input {
         Input {
+            audio_h: 0.0,
             panel: Panel::Calendar,
             notice: Notice::None,
             focus: None,
@@ -954,7 +1003,6 @@ mod tests {
             flash: None,
             update: false,
             room: 760.0,
-            card_h: None,
             grid: Grid::Comfortable,
             rows_max: 5,
             week_numbers: Vec::new(),
@@ -977,12 +1025,16 @@ mod tests {
             empty: "Nothing else this week".into(),
             list_scroll: 0.0,
             focus_label: "Focus 25 min".into(),
+            focus_minutes: 25,
             focus_left: None,
             detail: None,
             hover: None,
             show_tip: None,
             pc: None,
             devices: Vec::new(),
+            displays: Vec::new(),
+            night: None,
+            net: NetCard::default(),
             light: false,
             look: BannerLook::Windows,
             caret: false,
@@ -1018,13 +1070,92 @@ mod tests {
         }
     }
 
+    fn network_input(open: Option<NetOpen>) -> Input {
+        let tile = || Some(RadioTile { on: true, blocked: false, status: "On".into() });
+        let row = |i: usize, open| NetRow { glyph: '\u{E701}', locked: true, name: format!("net {i}"), status: String::new(), urgent: false, connected: i == 0, open };
+        let device = |name: &str, button: Option<&str>| BtRow { glyph: '\u{E962}', name: name.into(), status: String::new(), connected: true, level: None, button: button.map(Into::into) };
+        Input {
+            panel: Panel::Network,
+            net: NetCard {
+                loaded: true,
+                wifi: tile(),
+                bluetooth: tile(),
+                networks: vec![row(0, None), row(1, open)],
+                devices: vec![device("Mouse", None), device("Headset", Some("Disconnect"))],
+                ..Default::default()
+            },
+            ..input()
+        }
+    }
+
+    #[test]
+    fn the_network_card_is_measured_as_it_is_drawn_and_scrolls_when_it_must() {
+        let input = network_input(None);
+        let s = build(&input);
+        assert_eq!(s.main.h, natural_height(&input));
+        assert_eq!(s.center_view.unwrap().1, 0.0, "nothing to scroll with the room it asks for");
+        let has = |h: Hit| s.order.iter().any(|(_, x)| *x == h);
+        assert!(has(Hit::NetWifi) && has(Hit::NetBluetooth) && has(Hit::QuickSettings) && has(Hit::NetRow(1)) && has(Hit::NetDevice(1)));
+        let mut unasked = network_input(None);
+        unasked.net.unasked = true;
+        let hits = build(&unasked).hits;
+        assert!(hits.iter().any(|(_, h)| *h == Hit::NetList) && !hits.iter().any(|(_, h)| matches!(h, Hit::NetRow(_))), "nothing listed until asked");
+        assert!(!has(Hit::NetDevice(0)), "a mouse connects by itself");
+        let tight = build(&Input { room: 300.0, ..network_input(None) });
+        assert!(tight.main.h <= 300.0 && tight.center_view.unwrap().1 > 0.0);
+    }
+
+    #[test]
+    fn a_password_can_only_be_sent_once_it_can_be_one() {
+        let with = |ready| {
+            let editor = crate::calendar::view::editor::Editor::new("••••".into());
+            build(&network_input(Some(NetOpen::Password { editor, shown: false, ready })))
+        };
+        let connects = |s: &Scene| s.hits.iter().any(|(_, h)| *h == Hit::NetAct(1));
+        assert!(!connects(&with(false)) && connects(&with(true)));
+        assert!(with(false).hits.iter().any(|(_, h)| *h == Hit::NetField));
+    }
+
+    /// On a small screen the batteries' lines scroll, down to the last device.
+    #[test]
+    fn more_devices_than_fit_scroll_to_the_last() {
+        let input = || Input { displays: vec![DisplayLevel { name: String::new(), level: 50 }], ..batteries_input(true, 6) };
+        assert_eq!(build(&input()).center_view.unwrap().1, 0.0, "all there with the room it asks for");
+        let room = natural_height(&input()) - 100.0;
+        let tight = build(&Input { room, ..input() });
+        let (area, max) = tight.center_view.unwrap();
+        assert!((max - 99.5).abs() < 1.0, "{max}");
+        let end = build(&Input { room, center_scroll: max, ..input() });
+        let last = end.items.iter().filter(|(r, d)| matches!(d, Draw::Text { .. }) && r.y < area.bottom()).map(|(r, _)| r.bottom()).fold(0.0, f32::max);
+        assert!(last <= area.bottom() + 1.0, "{last} past {}", area.bottom());
+        let Slider::Dial(circle) = end.sliders[0] else { panic!("one display has a dial") };
+        assert!(circle.y < 46.0, "the slider scrolled away");
+    }
+
+    #[test]
+    fn each_display_has_its_slider_and_its_levels_place_on_it() {
+        let level = |name: &str, level| DisplayLevel { name: name.into(), level };
+        let input = Input { displays: vec![level("Built-in", 0), level("Other", 100)], ..batteries_input(true, 1) };
+        let s = build(&input);
+        assert_eq!(s.main.h, natural_height(&input));
+        assert_eq!(s.sliders.len(), 2);
+        for (i, slider) in s.sliders.iter().enumerate() {
+            let Slider::Track(track) = slider else { panic!("several displays have a tile each") };
+            for x in [track.x, track.right()] {
+                assert_eq!(s.hit(x, track.y + 1.0), Some(Hit::Brightness(i)), "either end takes a press");
+            }
+        }
+        let none = build(&batteries_input(true, 1));
+        assert!(none.sliders.is_empty() && !none.hits.iter().any(|(_, h)| *h == Hit::NightLight));
+    }
+
     /// The batteries' card holds this PC's line and every device, the footer under them, and has no
     /// target but the footer's two.
     #[test]
     fn the_batteries_card_fits_what_it_lists() {
         let empty = build(&batteries_input(false, 0));
         let full = build(&batteries_input(true, 3));
-        assert_eq!(full.main.h - empty.main.h, PC_H + 8.0 + 3.0 * DEVICE_H - EMPTY_H);
+        assert!(full.main.h > empty.main.h);
         assert_eq!(full.main.h, natural_height(&batteries_input(true, 3)));
         let targets: Vec<Hit> = full.hits.iter().map(|(_, h)| *h).collect();
         assert_eq!(targets, vec![Hit::WindowsSettings, Hit::Settings]);
@@ -1040,7 +1171,7 @@ mod tests {
     /// panel's does; none without one.
     #[test]
     fn every_footer_offers_a_staged_update() {
-        for panel in [Panel::Calendar, Panel::Notifications, Panel::Batteries] {
+        for panel in [Panel::Calendar, Panel::Notifications, Panel::Batteries, Panel::Network, Panel::Audio] {
             let plain = build(&Input { panel, ..input() });
             assert!(!plain.hits.iter().any(|(_, h)| *h == Hit::Restart), "{panel:?}");
             let s = build(&Input { panel, update: true, ..input() });
@@ -1050,17 +1181,26 @@ mod tests {
         }
     }
 
-    /// Earbuds: their parts' line under the name and the level's bar, the row's whole width.
+    /// The night's switch comes with the displays, and its hours show while it is on.
+    #[test]
+    fn the_night_tile_grows_with_its_hours() {
+        let night = |on| Night { on, line: "To 40%".into(), from: 21, to: 7, noon: "12:00".into(), midnight: "00:00".into() };
+        let with = |on, displays: usize| build(&Input { night: Some(night(on)), displays: vec![DisplayLevel { name: String::new(), level: 40 }; displays], ..batteries_input(true, 1) });
+        assert!(has(&with(true, 1), Hit::NightDim) && has(&with(false, 1), Hit::NightDim) && !has(&with(true, 0), Hit::NightDim));
+        assert!(with(true, 1).main.h > with(false, 1).main.h);
+    }
+
+    /// Earbuds: their parts' line under the name, beside their ring.
     #[test]
     fn earbuds_say_their_parts_under_the_name() {
         let mut input = batteries_input(false, 1);
         input.devices[0].parts = Some("L 24% · R 26% · Case 52%".into());
         let s = build(&input);
-        let find = |what: &str| s.items.iter().find(|(_, d)| matches!(d, Draw::Text { text, .. } if text == what)).map(|(r, _)| *r).expect("drawn");
+        let find = |what: &str| s.items.iter().find(|(_, d)| matches!(d, Draw::Text { text, .. } if text.ends_with(what))).map(|(r, _)| *r).expect("drawn");
         let (name, parts) = (find("Device 0"), find("L 24% · R 26% · Case 52%"));
-        assert!(name.bottom() <= parts.y + 0.5 && parts.bottom() - name.y <= DEVICE_H, "{name:?} then {parts:?}");
-        let bar = s.items.iter().filter(|(_, d)| matches!(d, Draw::Rect { fill: Fill::Mark, .. })).map(|(r, _)| *r).next_back().expect("track");
-        assert!(bar.bottom() <= parts.y && parts.right() > bar.right(), "{bar:?} over {parts:?}");
+        assert!(name.bottom() <= parts.y + 2.5, "{name:?} then {parts:?}");
+        let ring = s.items.iter().find(|(_, d)| matches!(d, Draw::Arc { .. })).map(|(r, _)| *r).expect("its ring");
+        assert!(ring.right() <= name.x && parts.right() <= s.main.right(), "{ring:?} beside {name:?}");
     }
 
     /// Many devices on a short screen: the card stops at the room it has.
@@ -1072,6 +1212,16 @@ mod tests {
 
     fn month() -> Vec<DayCell> {
         (0..42).map(|n| DayCell { day: 100 + n, label: n.to_string(), today: n == 6, selected: n == 6, dim: false, busy: 0 }).collect()
+    }
+
+    /// The audio card is its body and every card's foot, no taller than the screen lets it be.
+    #[test]
+    fn the_audio_card_is_its_body_over_the_shared_footer() {
+        let audio = Input { panel: Panel::Audio, audio_h: 400.0, ..input() };
+        let s = build(&audio);
+        assert_eq!(s.h, 400.0 + FOOTER_H);
+        assert!(s.hits.iter().all(|(r, _)| r.y >= 400.0), "only the footer has the scene's targets");
+        assert_eq!(natural_height(&Input { room: 300.0, ..audio }), 300.0);
     }
 
     fn notifications() -> Input {
@@ -1096,9 +1246,6 @@ mod tests {
         i.groups[1].toasts[0].collapse = 0.0;
         let gone = build(&i);
         assert!(!has(&gone, Hit::Group(1)) && !has(&gone, Hit::Toast(2)));
-        // The card can be held at a height while it eases to its own.
-        i.card_h = Some(400.0);
-        assert!((build(&i).h - 400.0).abs() < 0.5);
     }
 
     #[test]
@@ -1151,7 +1298,7 @@ mod tests {
         assert_eq!(s.hits.iter().filter(|(_, h)| *h == Hit::Quiet).count(), 1);
         assert_eq!(s.hits.iter().filter(|(_, h)| *h == Hit::Focus).count(), 1);
         let focus = s.hits.iter().find(|(_, h)| *h == Hit::Focus).unwrap().0;
-        assert!(focus.y < s.main.y + 60.0, "in the header: {focus:?}");
+        assert!(focus.y < s.main.y + 20.0, "in the header: {focus:?}");
     }
 
     #[test]

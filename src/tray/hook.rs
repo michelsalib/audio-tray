@@ -1,6 +1,6 @@
 //! Wheel over the taskbar → [`WM_TASKBAR_SCROLL`] to the tray's message window; a left click on the
 //! taskbar clock → the calendar, on the bell beside it → the notifications, and on Windows' battery
-//! icon → the batteries, while they replace the shell's (the TAP says when the pointer is over
+//! icon → the batteries, on its network icon → the network, while they replace the shell's (the TAP says when the pointer is over
 //! each, [`set_clock_hover`], [`set_battery_hover`]). The click is swallowed whole, down and up:
 //! Explorer's button opens its own flyout whatever its XAML handlers do with the press.
 //!
@@ -11,7 +11,7 @@
 //! ([`measure_parts`]).
 
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64};
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -132,7 +132,14 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             // The next tap on a segment is this press's, not a middle click passed on before it.
             PASSED_MIDDLE.store(0, SeqCst);
         }
-        if message != WM_RBUTTONDOWN && (clock_click(message == WM_LBUTTONDOWN, info.pt) || battery_click(message == WM_LBUTTONDOWN, info.pt)) {
+        let down = message == WM_LBUTTONDOWN;
+        let taken = || {
+            clock_click(down, info.pt)
+                || icon_click(&BATTERY, tap_proto::ACTION_OPEN_BATTERIES, down, info.pt)
+                || icon_click(&NETWORK, tap_proto::ACTION_OPEN_NETWORK, down, info.pt)
+                || strip_click(down, info.pt)
+        };
+        if message != WM_RBUTTONDOWN && taken() {
             return LRESULT(1);
         }
         if message != WM_LBUTTONUP && outside_calendar(info.pt) {
@@ -203,14 +210,23 @@ fn over_taskbar(pt: POINT) -> bool {
     is_taskbar(&root_class(pt))
 }
 
+/// Where the input's button starts in the icon slot, in thousandths of its width: the middle (32 epx
+/// halves, see the TAP's `decorate`), or past the volume's capsule in the style that draws one
+/// (4 + 58 and half the 3 between them, of 4 + 58 + 3 + 26).
+static STRIP_SPLIT: AtomicI32 = AtomicI32::new(500);
+
+pub(super) fn set_strip_split(style: crate::config::TaskbarStyle) {
+    STRIP_SPLIT.store(if style == crate::config::TaskbarStyle::Live { 698 } else { 500 }, Relaxed);
+}
+
 /// Which endpoint a wheel at this screen point belongs to: the strip's two buttons split the
-/// icon slot at its midpoint (32 epx halves, see the TAP's `decorate`); with no strip, the output.
+/// icon slot at [`STRIP_SPLIT`]; with no strip, the output.
 fn flow_at(pt: POINT) -> Flow {
     if !crate::taskbar::buttons_up() {
         return Flow::Output;
     }
     match icon_rect() {
-        Some(slot) if pt.x >= (slot.left + slot.right) / 2 => Flow::Input,
+        Some(slot) if pt.x >= slot.left + (slot.right - slot.left) * STRIP_SPLIT.load(Relaxed) / 1000 => Flow::Input,
         _ => Flow::Output,
     }
 }
@@ -332,10 +348,6 @@ impl HoverPart {
         (pt.x - at.x).abs() <= self.reach && (pt.y - at.y).abs() <= self.reach
     }
 
-    fn measured(&self) -> bool {
-        self.rect.load(Relaxed) != 0
-    }
-
     /// Whether `pt` is inside where it was measured (`false` when it was not).
     fn contains(&self, pt: POINT) -> bool {
         let packed = self.rect.load(Relaxed);
@@ -344,6 +356,18 @@ impl HoverPart {
         }
         let (left, top, right, bottom) = tap_proto::unpack_rect(packed as isize);
         rect_contains(&RECT { left, top, right, bottom }, pt)
+    }
+
+    /// Whether `pt` is inside where it was measured, or its own width to either side (`true` when it was
+    /// not measured).
+    fn near(&self, pt: POINT) -> bool {
+        let packed = self.rect.load(Relaxed);
+        if packed == 0 {
+            return true;
+        }
+        let (left, top, right, bottom) = tap_proto::unpack_rect(packed as isize);
+        let w = right - left;
+        rect_contains(&RECT { left: left - w, top, right: right + w, bottom }, pt)
     }
 
     /// Post `action` for a press on it; `true` (the press is swallowed) when it went, and its
@@ -370,6 +394,8 @@ static CLOCK: HoverPart = HoverPart::new(160);
 static BELL: HoverPart = HoverPart::new(0);
 /// Windows' battery icon: it opens the batteries.
 static BATTERY: HoverPart = HoverPart::new(80);
+/// Windows' network icon, and what the shell lights around it: it opens the network.
+static NETWORK: HoverPart = HoverPart::new(100);
 
 /// The TAP's word on where the pointer is on the clock's button (`tap_proto::HOVER_*`; it only says
 /// "over" while the calendar replaces the shell's).
@@ -401,10 +427,20 @@ pub(super) fn set_battery_hover(over: bool) {
     }
 }
 
+/// The TAP's word: the pointer entered (`true`) or left Windows' network icon.
+pub(super) fn set_network_hover(over: bool) {
+    if over {
+        NETWORK.enter();
+    } else {
+        NETWORK.leave();
+    }
+}
+
 /// The TAP that measured the clock is gone (a revert, Explorer restarted): so are its rects.
 pub(super) fn forget_clock() {
     set_clock_hover(tap_proto::HOVER_LEFT);
     set_battery_hover(false);
+    set_network_hover(false);
     set_part_rect(tap_proto::PART_FORGET, 0);
 }
 
@@ -429,16 +465,30 @@ pub(super) fn set_battery_taken(on: bool) {
     }
 }
 
+/// The network panel takes the network icon's clicks, or leaves them to the shell.
+pub(super) fn set_network_taken(on: bool) {
+    NETWORK.taken.store(on, Relaxed);
+    if !on {
+        NETWORK.leave();
+        NETWORK.rect.store(0, Relaxed);
+    }
+}
+
 /// Where the clock, the bell or the battery is (`tap_proto::PART_*`, packed by
-/// `tap_proto::pack_rect`), or that they moved.
+/// `tap_proto::pack_rect`), or that they moved (any of them: measured again at the next hover).
 pub(super) fn set_part_rect(part: usize, packed: isize) {
     match part {
         tap_proto::PART_CLOCK => CLOCK.rect.store(packed as i64, Relaxed),
         tap_proto::PART_BELL => BELL.rect.store(packed as i64, Relaxed),
         tap_proto::PART_BATTERY => BATTERY.rect.store(packed as i64, Relaxed),
+        tap_proto::PART_NETWORK => NETWORK.rect.store(packed as i64, Relaxed),
         _ => {
-            for part in [&CLOCK, &BELL, &BATTERY] {
+            for part in [&CLOCK, &BELL, &BATTERY, &NETWORK] {
                 part.rect.store(0, Relaxed);
+            }
+            // Our own buttons moved as well, and a panel open is switched by a click on them.
+            if crate::calendar::OPEN_CARD.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                measure_strip();
             }
         }
     }
@@ -462,6 +512,8 @@ enum Measure {
     /// Whether a middle click at this point was on our buttons (the slot recorded may be out of
     /// date): measured, and the click carried out when it was.
     MiddleClick(POINT),
+    /// Where our own buttons are ([`STRIP_RECT`]).
+    Strip,
 }
 
 /// The measuring thread's mailbox: one long-lived thread, its UI Automation made once (in our
@@ -493,7 +545,7 @@ pub(super) fn measure_parts() {
 /// [`ask`]'s thread: a measurement per request.
 fn measure_worker(receive: std::sync::mpsc::Receiver<Measure>) {
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants, UIA_ClassNamePropertyId};
     let automation: Option<IUIAutomation> = unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok().and_then(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok())
     };
@@ -512,6 +564,17 @@ fn measure_worker(receive: std::sync::mpsc::Receiver<Measure>) {
         None
     };
     let rect_of = |element: &IUIAutomationElement| unsafe { element.CurrentBoundingRectangle() }.ok();
+    // Our buttons: the notification icon whose name ends with the tray's marker.
+    let marked = |e: &IUIAutomationElement| unsafe { e.CurrentName() }.is_ok_and(|n| n.to_string().contains(super::TRAY_MARKER));
+    let strip = || -> Option<RECT> {
+        let automation = automation.as_ref()?;
+        unsafe {
+            let bar = windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("Shell_TrayWnd"), None).ok()?;
+            let icons = automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &windows::core::BSTR::from("SystemTray.NormalButton").into()).ok()?;
+            let found = automation.ElementFromHandle(bar).ok()?.FindAll(TreeScope_Descendants, &icons).ok()?;
+            (0..found.Length().ok()?).filter_map(|i| found.GetElement(i).ok()).find(|e| marked(e)).and_then(|e| rect_of(&e)).filter(|r| r.right > r.left)
+        }
+    };
     while let Ok(request) = receive.recv() {
         match request {
             Measure::Part => {
@@ -519,8 +582,9 @@ fn measure_worker(receive: std::sync::mpsc::Receiver<Measure>) {
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let part_of = |class: &str| match class {
                     "SystemTray.OmniButtonLeft" => Some(tap_proto::PART_CLOCK),
-                    // The battery is an `AccentButton` too, in the Quick Settings button.
+                    // The battery and the network are `AccentButton`s too, in the Quick Settings button.
                     "SystemTray.AccentButton" if BATTERY.hovered() => Some(tap_proto::PART_BATTERY),
+                    "SystemTray.AccentButton" if NETWORK.hovered() => Some(tap_proto::PART_NETWORK),
                     "SystemTray.AccentButton" if BELL.hovered() => Some(tap_proto::PART_BELL),
                     _ => None,
                 };
@@ -534,11 +598,16 @@ fn measure_worker(receive: std::sync::mpsc::Receiver<Measure>) {
                 }
                 MEASURING.store(false, SeqCst);
             }
+            Measure::Strip => {
+                let at = strip();
+                let mut held = STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner());
+                if *held != at {
+                    println!("tray: our buttons are at {at:?}");
+                    *held = at;
+                }
+            }
             Measure::MiddleClick(pt) => {
-                // Our buttons: the notification icon whose name ends with the tray's marker.
-                let ours = |e: &IUIAutomationElement, class: &str| {
-                    class == "SystemTray.NormalButton" && unsafe { e.CurrentName() }.is_ok_and(|n| n.to_string().contains(super::TRAY_MARKER))
-                };
+                let ours = |e: &IUIAutomationElement, class: &str| class == "SystemTray.NormalButton" && marked(e);
                 let Some(r) = find(pt, &ours).and_then(|e| rect_of(&e)) else { continue };
                 set_icon_rect(Some(r));
                 if in_slot(pt) && !MIDDLE_DONE.swap(true, SeqCst) {
@@ -566,6 +635,9 @@ pub fn bell_point() -> Option<POINT> {
 fn on_clock_part(pt: POINT) -> Option<bool> {
     if CLOCK.hovered() {
         CLOCK.within_reach(pt).then(|| BELL.hovered())
+    } else if [&BATTERY, &NETWORK].iter().any(|icon| icon.taken() && icon.hovered() && icon.within_reach(pt)) {
+        // The TAP says where the pointer is: it is not on the clock, whatever was measured before.
+        None
     } else if BELL.contains(pt) {
         Some(true)
     } else if CLOCK.contains(pt) {
@@ -597,26 +669,55 @@ fn clock_click(down: bool, pt: POINT) -> bool {
     CLOCK.press(if bell { tap_proto::ACTION_OPEN_NOTIFICATIONS } else { tap_proto::ACTION_OPEN_CALENDAR })
 }
 
-/// Whether `pt` is on Windows' battery icon: inside where it was measured; while the TAP says the
-/// pointer is on it and it is not measured yet, within reach of where the pointer entered. Measured,
-/// a press beside it is never taken, whatever stale word the TAP left (a leave it never heard).
-fn on_battery(pt: POINT) -> bool {
-    if BATTERY.measured() {
-        return BATTERY.contains(pt);
+/// Whether `pt` is on `part`, one of Windows' icons (the battery's, the network's): inside where it was
+/// measured; else, while the TAP says the pointer is on it, within reach of where the pointer entered
+/// and near where it was measured. The icons move under a resting pointer (the clock's width changes,
+/// an icon comes or goes), so the measure alone can be a little off; the TAP's word alone can be stale
+/// (a leave it never heard), so it takes nothing further away, nor on the other icon.
+fn on_icon(part: &HoverPart, pt: POINT) -> bool {
+    if part.contains(pt) {
+        return true;
     }
-    BATTERY.hovered() && BATTERY.within_reach(pt)
+    part.hovered() && part.within_reach(pt) && part.near(pt) && ![&BATTERY, &NETWORK].iter().any(|other| !std::ptr::eq(*other, part) && other.taken() && other.contains(pt))
 }
 
-/// Whether a left button event is a click on the battery icon to take: a press on it (and on a
-/// taskbar), or the release of one. It opens the batteries.
-fn battery_click(down: bool, pt: POINT) -> bool {
+/// Whether a left button event is a click on `part`'s icon to take: a press on it (and on a taskbar),
+/// or the release of one. It posts `action`.
+fn icon_click(part: &HoverPart, action: usize, down: bool, pt: POINT) -> bool {
     if !down {
-        return BATTERY.release();
+        return part.release();
     }
-    if !BATTERY.taken() || !on_battery(pt) || !over_taskbar(pt) {
-        return false;
+    part.taken() && on_icon(part, pt) && over_taskbar(pt) && part.press(action)
+}
+
+/// Where our own buttons are on the screen, measured with UI Automation as a panel opens: Windows' word
+/// on the slot ([`ICON_RECT`]) still gives the plain icon's place once the strip has moved beside the
+/// wifi, which is another app's by then.
+static STRIP_RECT: Mutex<Option<RECT>> = Mutex::new(None);
+
+/// A panel opens: measure where our buttons are, for a click on them while it is open.
+pub(super) fn measure_strip() {
+    ask(Measure::Strip);
+}
+
+/// A left press on our own buttons was taken: its release goes too.
+static STRIP_PRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a left button event is a click on our own buttons to take: only while a panel is open,
+/// which then turns into the audio's (or closes, if it is the audio's already). Left to the taskbar, the
+/// press would take the foreground and close the panel first. With none open the buttons have their click
+/// (and how they light under it).
+fn strip_click(down: bool, pt: POINT) -> bool {
+    if !down {
+        return STRIP_PRESSED.swap(false, Relaxed);
     }
-    BATTERY.press(tap_proto::ACTION_OPEN_BATTERIES)
+    let open = crate::calendar::OPEN_CARD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|r| !rect_contains(&r, pt));
+    let on = || STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|r| rect_contains(&r, pt));
+    let taken = open && crate::taskbar::buttons_up() && on() && over_taskbar(pt) && post(WM_TASKBAR_ACTION, tap_proto::ACTION_OPEN_PANEL, 0);
+    if taken {
+        STRIP_PRESSED.store(true, Relaxed);
+    }
+    taken
 }
 
 /// Whether the calendar is open and `pt` is outside it: the click that closes it, as a menu's would.

@@ -381,6 +381,9 @@ fn init_data(icons: StripIcons, owner_pid: u32, payload: Payload, config: &Confi
     if config.uses_windows_battery_icon() {
         pairs.push((key::BATTERY, "1".to_string()));
     }
+    if config.uses_windows_network_icon() {
+        pairs.push((key::NETWORK, "1".to_string()));
+    }
     // The DLL path only matters to a handover's compatibility check, which comes by WM_COPYDATA
     // (no length cap); the injection's initialization data cannot spare its 70-odd characters.
     if payload == Payload::Handover {
@@ -520,6 +523,8 @@ pub enum Action {
     OpenNotifications,
     /// A click on Windows' battery icon.
     OpenBatteries,
+    /// A click on Windows' network icon.
+    OpenNetwork,
     /// Music transport. Codes 10+, deliberately far from the audio ones on the same window.
     MusicPrevious,
     MusicPlayPause,
@@ -536,6 +541,7 @@ impl Action {
             tap_proto::ACTION_OPEN_CALENDAR => Some(Self::OpenCalendar),
             tap_proto::ACTION_OPEN_NOTIFICATIONS => Some(Self::OpenNotifications),
             tap_proto::ACTION_OPEN_BATTERIES => Some(Self::OpenBatteries),
+            tap_proto::ACTION_OPEN_NETWORK => Some(Self::OpenNetwork),
             tap_proto::ACTION_MUSIC_PREVIOUS => Some(Self::MusicPrevious),
             tap_proto::ACTION_MUSIC_PLAY_PAUSE => Some(Self::MusicPlayPause),
             tap_proto::ACTION_MUSIC_NEXT => Some(Self::MusicNext),
@@ -553,6 +559,7 @@ impl Action {
             Self::OpenCalendar => tap_proto::ACTION_OPEN_CALENDAR,
             Self::OpenNotifications => tap_proto::ACTION_OPEN_NOTIFICATIONS,
             Self::OpenBatteries => tap_proto::ACTION_OPEN_BATTERIES,
+            Self::OpenNetwork => tap_proto::ACTION_OPEN_NETWORK,
             Self::MusicPrevious => tap_proto::ACTION_MUSIC_PREVIOUS,
             Self::MusicPlayPause => tap_proto::ACTION_MUSIC_PLAY_PAUSE,
             Self::MusicNext => tap_proto::ACTION_MUSIC_NEXT,
@@ -1048,6 +1055,16 @@ pub struct BatteryLook {
 pub fn send_battery(look: &BatteryLook) -> bool {
     let data = tap_proto::encode_init(std::iter::once((key::TIP, look.tip.clone())).chain(badge_pairs(look.dot.as_ref())));
     send_data(tap_proto::BATTERY_MAGIC, &data)
+}
+
+/// Tell the loaded TAP how the icons look (`tap_proto::LOOK_MAGIC`'s pairs). `false` when none took it.
+pub fn send_look(data: &str) -> bool {
+    send_data(tap_proto::LOOK_MAGIC, data)
+}
+
+/// Tell the loaded TAP the output's volume, for a look that draws it. `false` without a TAP.
+pub fn send_level(level: usize) -> bool {
+    !crate::win::windows_by_class(TAP_CONTROL_CLASS).is_empty() && post_to_taps(tap_proto::WM_TAP_LEVEL, level).is_none()
 }
 
 /// Hand the clock back to the shell: the TAP stops writing it and undoes what it changed.

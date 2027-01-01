@@ -1,5 +1,5 @@
 //! Putting a hand-painted RGBA buffer on screen as a per-pixel-alpha layered window, in a
-//! dark, rounded, acrylic frame. Shared by the flyout and the OSD.
+//! dark, rounded, acrylic frame. Used by the OSD.
 
 use windows::core::{s, w};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
@@ -14,16 +14,18 @@ use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 /// Push a straight-alpha RGBA buffer (`w`×`h`) to a layered window at `(x, y)`, scaled by a
 /// global `alpha`. This also moves and resizes the window.
 pub(crate) fn present(hwnd: HWND, src_buf: &[u8], w: i32, h: i32, x: i32, y: i32, alpha: u8) {
-    present_with(hwnd, w, h, x, y, alpha, |dst| {
-        // straight-alpha RGBA -> premultiplied BGRA
-        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src_buf.as_chunks::<4>().0) {
-            let a = s[3] as u32;
-            d[0] = ((s[2] as u32 * a) / 255) as u8;
-            d[1] = ((s[1] as u32 * a) / 255) as u8;
-            d[2] = ((s[0] as u32 * a) / 255) as u8;
-            d[3] = a as u8;
-        }
-    });
+    present_with(hwnd, w, h, x, y, alpha, |dst| premultiply(src_buf, dst));
+}
+
+/// Straight-alpha RGBA `src` as premultiplied BGRA (a layered window's, and Direct2D's) into `dst`.
+pub(crate) fn premultiply(src: &[u8], dst: &mut [u8]) {
+    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+        let a = s[3] as u32;
+        d[0] = ((s[2] as u32 * a) / 255) as u8;
+        d[1] = ((s[1] as u32 * a) / 255) as u8;
+        d[2] = ((s[0] as u32 * a) / 255) as u8;
+        d[3] = a as u8;
+    }
 }
 
 /// Put `w`×`h` pixels on the layered window at `(x, y)`: `fill` writes them, premultiplied BGRA
@@ -209,7 +211,7 @@ fn blend(alpha: u8) -> BLENDFUNCTION {
     BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 }
 }
 
-/// Corner radii DWM offers for a panel: `ROUND` for the flyout, `ROUNDSMALL` for the
+/// Corner radii DWM offers for a panel: `ROUND` for the panel, `ROUNDSMALL` for the
 /// 32-DIP readout, which the large radius would over-curve.
 pub(crate) const CORNER_ROUND: i32 = 2;
 pub(crate) const CORNER_ROUND_SMALL: i32 = 3;

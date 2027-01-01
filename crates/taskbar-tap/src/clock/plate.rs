@@ -139,7 +139,8 @@ pub unsafe fn unsplit(diagnostics: &xamlom::IXamlDiagnostics) {
     OPEN.store(tap_proto::OPEN_NONE, Ordering::SeqCst);
     quiet_tooltips(diagnostics, false, &[]);
     UNSPLITTABLE.clear();
-    for split in std::mem::take(&mut *crate::lock(&SPLIT)) {
+    let splits = std::mem::take(&mut *crate::lock(&SPLIT));
+    for split in splits {
         xaml::set_opacity(diagnostics, split.plate, 1.0);
         if let Some(framework) = xaml::element::<IFrameworkElement>(diagnostics, split.bell_grid) {
             let _ = framework.put_MinWidth(split.bell_min);

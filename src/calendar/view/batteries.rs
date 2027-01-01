@@ -19,6 +19,25 @@ pub fn set_batteries(devices: Vec<crate::hub::Battery>) {
     }
     DEVICES.with(|d| *d.borrow_mut() = devices);
     power_changed();
+    // The network's card says each device's level too.
+    with_view(|v| {
+        if v.panel == Panel::Network {
+            v.relayout();
+        }
+    });
+}
+
+/// Dev: made-up devices, for the cards drawn off screen.
+#[cfg(feature = "dev")]
+pub(super) fn sample() {
+    use crate::hub::{Battery, BatteryKind};
+    let device = |name: &str, kind, level| Battery { id: name.into(), name: name.into(), kind, level, buds: None, icon: None };
+    DEVICES.with(|d| *d.borrow_mut() = vec![device("Jabra Evolve 65", BatteryKind::Headset, 60), device("G705", BatteryKind::Mouse, 86), device("Keyboard K380", BatteryKind::Keyboard, 12)]);
+}
+
+/// Device `container`'s level, when it reports one.
+pub(super) fn level_of(container: &str) -> Option<u8> {
+    DEVICES.with(|d| d.borrow().iter().find(|b| b.id == container).map(|b| b.level))
 }
 
 /// This PC's charge, its power source or the energy saver changed: the batteries' card follows.

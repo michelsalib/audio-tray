@@ -43,6 +43,8 @@ pub fn render(style: Style, levels: &[(u8, Tone)], size: u32, pal: Palette) -> V
     let mut canvas = Canvas::new(size);
     let ink = if pal.light { [0x20, 0x20, 0x20] } else { [0xff, 0xff, 0xff] };
     let shown = &levels[..levels.len().min(MAX)];
+    // No level to draw in any style: an empty battery.
+    let style = if shown.is_empty() { Style::Battery } else { style };
     match style {
         Style::Bars => bars(&mut canvas, shown, ink, pal),
         Style::Columns => columns(&mut canvas, shown, ink, pal),
@@ -184,9 +186,8 @@ fn dots(c: &mut Canvas, levels: &[(u8, Tone)], top: f32, pal: Palette) {
 }
 
 /// One battery, outlined in the taskbar's ink and filled to the lowest level in its tone, the dots
-/// under it. Every edge on whole pixels.
+/// under it; empty without a device. Every edge on whole pixels.
 fn battery(c: &mut Canvas, levels: &[(u8, Tone)], ink: [u8; 3], pal: Palette) {
-    let Some(&(level, tone)) = levels.first() else { return };
     let s = c.size as f32;
     let u = s / 24.0;
     let line = (1.25 * u).round().max(1.0);
@@ -198,6 +199,7 @@ fn battery(c: &mut Canvas, levels: &[(u8, Tone)], ink: [u8; 3], pal: Palette) {
     c.ring_rect([x, y, w, h], 2.5 * u, line, (ink, 1.0));
     let inset = (h * 0.3).round();
     c.round_rect(x + w - 1.0, y + inset, nub + 1.0, h - 2.0 * inset, 0.75 * u, (ink, 1.0));
+    let Some(&(level, tone)) = levels.first() else { return };
     let pad = line + (1.0 * u).round().max(1.0);
     let (fw, fh) = (w - 2.0 * pad, h - 2.0 * pad);
     c.round_rect(x + pad, y + pad, fw * fraction(level), fh, (0.75 * u).min(fh / 2.0), (pal.rgb(tone), 1.0));
@@ -388,6 +390,17 @@ mod tests {
         assert_eq!(right, Tone::Fair.rgb(false));
         assert!(alpha(&p, 24, 2, 12) < 160, "left {}", alpha(&p, 24, 2, 12));
         assert_eq!(alpha(&p, 24, 12, 12), 0);
+    }
+
+    /// Without a device every style is the same empty battery: its outline, nothing in it.
+    #[test]
+    fn no_device_is_an_empty_battery() {
+        let empty = render(Style::Battery, &[], 24, DARK);
+        assert_eq!(alpha(&empty, 24, 10, 12), 0);
+        assert!(empty.chunks(4).filter(|p| p[3] > 200).count() > 40);
+        for style in Style::ALL {
+            assert_eq!(render(style, &[], 24, DARK), empty);
+        }
     }
 
     const THREE: [(u8, Tone); 3] = [(10, Tone::Low), (35, Tone::Fair), (80, Tone::Good)];

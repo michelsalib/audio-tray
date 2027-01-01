@@ -94,7 +94,7 @@ impl Palette {
                 control_hover: Color::hex(0xF9F9F9, 0.5),
                 control_stroke: Color::hex(0x000000, 0.0578),
                 raised: Color::hex(0xFFFFFF, 1.0),
-                accent: Color::rgb(crate::flyout::theme::accent_shade(4).unwrap_or([0x00, 0x5F, 0xB8])),
+                accent: Color::rgb(crate::theme::accent_shade(4).unwrap_or([0x00, 0x5F, 0xB8])),
                 on_accent: Color::hex(0xFFFFFF, 1.0),
                 good: Color::hex(0x0F7B0F, 1.0),
                 warn: Color::hex(0x9D5D00, 1.0),
@@ -114,7 +114,7 @@ impl Palette {
                 control_hover: Color::hex(0xFFFFFF, 0.084),
                 control_stroke: Color::hex(0xFFFFFF, 0.093),
                 raised: Color::hex(0xFFFFFF, 0.12),
-                accent: Color::rgb(crate::flyout::theme::accent_rgb()),
+                accent: Color::rgb(crate::theme::accent_rgb()),
                 on_accent: Color::hex(0x000000, 1.0),
                 good: Color::hex(0x6CCB5F, 1.0),
                 warn: Color::hex(0xF7B32B, 1.0),
@@ -914,6 +914,7 @@ fn picture_of(pen: &Pen, s: &Scene, picture: layout::Picture, r: R, a: f32) {
     use layout::Picture;
     match picture {
         Picture::Size(size) => size_picture(pen, size, r, a),
+        Picture::TaskbarStyle(style) => style_picture(pen, style, r, a),
         Picture::Click(click) => click_picture(pen, s, click, r, a),
         Picture::Bell(click) => bell_picture(pen, s, click, r, a),
         Picture::PlayerButton(style) => player_picture(pen, s, style, r, a),
@@ -952,7 +953,7 @@ fn banner_picture(pen: &Pen, look: crate::config::BannerLook, r: R, a: f32) {
     let w = (r.w - 24.0).min(150.0);
     let card = R::new(r.x + (r.w - w) / 2.0, r.y + 10.0, w, 54.0);
     let glance = R::new(card.right() - 96.0, card.bottom() + 8.0, 96.0, 24.0);
-    let accent = crate::flyout::theme::accent_rgb();
+    let accent = crate::theme::accent_rgb();
     // Each block's ground, its words, its disc and its button's fill; and its corners.
     let paint = |block: R, colour: [u8; 3], round: f32, button: Option<R>| {
         let (ground, words, disc, key) = match look {
@@ -1195,6 +1196,68 @@ fn taskbar_strip(pen: &Pen, r: R, a: f32) -> f32 {
     pen.fill(bar, 0.0, Color::hex(0x1C1C1C, a));
     pen.fill(R::new(bar.x, bar.bottom() - 6.0, bar.w, 6.0), 6.0, Color::hex(0x1C1C1C, a));
     bar.y
+}
+
+/// The taskbar's icons in `style`, in the taskbar's theme: the volume and the microphone, the network,
+/// a battery, the calendar's page where there is one, the bell.
+fn style_picture(pen: &Pen, style: crate::config::TaskbarStyle, r: R, a: f32) {
+    use crate::config::TaskbarStyle as S;
+    let (hues, light) = crate::tray::look::Hues::now();
+    let c = |[red, g, b]: [u8; 3], alpha: f32| Color(red as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, alpha * a);
+    let bar = R::new(r.x + 4.0, r.y + (r.h - 44.0) / 2.0, r.w - 8.0, 44.0);
+    pen.fill(bar, 8.0, Color::hex(if light { 0xEEEEEE } else { 0x1C1C1C }, a));
+    pen.stroke(bar, 8.0, 1.0, Color::hex(if light { 0x000000 } else { 0xFFFFFF }, 0.08 * a));
+    const PAGE: char = '\u{E787}';
+    let mut icons = vec![('\u{E767}', hues.audio), ('\u{E720}', hues.audio), ('\u{E701}', hues.network), ('\u{EBA7}', hues.battery), ('\u{EA8F}', hues.bell)];
+    if style == S::Live {
+        icons.insert(4, (PAGE, hues.audio));
+    }
+    let step = (bar.w - 8.0) / icons.len() as f32;
+    let cell = |i: usize| R::new(bar.x + 4.0 + i as f32 * step, bar.y, step, bar.h);
+    let middle = |r: R, w: f32, h: f32| R::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h);
+    if style == S::Classic {
+        let both = R::new(cell(0).x, bar.y + 9.0, step * 2.0, 26.0);
+        pen.fill(both, 6.0, c(hues.audio, 0.35));
+    }
+    for (i, (glyph, hue)) in icons.into_iter().enumerate() {
+        let at = cell(i);
+        let plain = |ink: Color| pen.glyph(glyph, Font::Icon, at, ink);
+        match style {
+            S::Classic => plain(c(hues.text, 1.0)),
+            S::Live => match i {
+                0 => {
+                    // The capsule, filled to the volume.
+                    let capsule = middle(at, step - 2.0, 24.0);
+                    pen.fill(capsule, 12.0, c(hues.text, 0.14));
+                    pen.clip(R::new(capsule.x, capsule.y, capsule.w * 0.6, capsule.h));
+                    pen.fill(capsule, 12.0, c(hue, 0.55));
+                    pen.unclip();
+                    plain(c(hues.text, 1.0));
+                }
+                3 => {
+                    let (cx, cy, radius) = (at.x + at.w / 2.0, at.y + at.h / 2.0, 9.5);
+                    let arc = |turns: f32| -> Vec<Vector2> { (0..=40).map(|n| self::at(cx, cy, radius, turns * std::f32::consts::TAU * n as f32 / 40.0)).collect() };
+                    pen.polyline(&arc(1.0), 2.5, c(hues.text, 0.2));
+                    pen.polyline(&arc(0.7), 2.5, c(hue, 1.0));
+                }
+                _ if glyph == PAGE => {
+                    let page = middle(at, 19.0, 21.0);
+                    pen.fill(R::new(page.x, page.y, page.w, 12.0), 3.0, c(hue, 1.0));
+                    pen.fill(R::new(page.x, page.y + 6.0, page.w, page.h - 6.0), 3.0, c([0xFF; 3], 1.0));
+                    pen.fill(R::new(page.x, page.y + 6.0, page.w, 4.0), 0.0, c([0xFF; 3], 1.0));
+                    pen.text("1", Font::Caption, R::new(page.x, page.y + 6.0, page.w, page.h - 6.0), c([0x1B, 0x1B, 0x1F], 1.0), Align::Center);
+                }
+                5 => {
+                    // The bell, its count on its shoulder.
+                    pen.glyph(glyph, Font::Icon, R::new(at.x - 4.0, at.y + 1.0, at.w, at.h), c(hue, 1.0));
+                    let count = R::new(at.x + at.w / 2.0 + 1.0, at.y + 9.0, 13.0, 13.0);
+                    pen.fill(count, 6.5, c(hue, 1.0));
+                    pen.text("3", Font::Caption, count, c(hues.on, 1.0), Align::Center);
+                }
+                _ => plain(c(hue, 1.0)),
+            },
+        }
+    }
 }
 
 /// What a middle click on the output button does: the button on the taskbar, and above it what

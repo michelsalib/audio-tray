@@ -8,15 +8,14 @@
 //!   --list                         defaults by role, and every active device
 //!   --set <q> / --set-icon <q> <IconId>
 //!                                  switch the default output / store a device's icon
-//!   --flyout [update]              preview the panel (update = fake a staged update)
 //!   --pill-preview <left|right|top> <start|center|end> [secs] [small] [earbuds] [live] [shots]
 //!                  [call] [crowd] [cover] [paused] [toggle] [card]
 //!                                  the edge pill alone there, with a song and the devices
 //!   --settings-preview [page]      the settings window alone (taskbar, pill, devices, connectors,
 //!                                  about); changes are not applied, there is no tray to apply them
-//!   --calendar [bell|batteries] [ics-url …]
+//!   --calendar [bell|batteries|network|audio [update]] [ics-url …]
 //!                                  the calendar flyout alone (with `bell`: the notifications; with
-//!                                  `batteries`: the batteries, read once), on the config's accounts
+//!                                  `batteries`: the batteries, read once; with `audio update`: a staged update), on the config's accounts
 //!                                  and links plus these links (this run only)
 //!   --activator <aumid>            where an app's notification buttons and replies go
 //!   --payloads [count]             the newest notifications in Windows' store, as their apps sent them
@@ -32,13 +31,16 @@
 //!   --osd [out|in] [level%]        preview the scroll readout beside the cursor until it fades
 //!   --mic [secs]                   who holds the microphone, then watch it change
 //!   --batteries [secs]             the connected devices' battery levels, then each change
+//!   --brightness [id level]        the displays and their brightness, then one set
+//!   --network                      the radios, networks and Bluetooth devices, as the card has them
 //!   --battery-icon [dir]           Audio Tray's own battery icon in each style, as raw RGBA files
 //!   --battery-toast                the low-battery Windows notification, with a made-up device
 //!   --own-toast [battery|audio|meeting|focus|call|clear]
 //!                                  one of Audio Tray's own notifications, tagged as the tray sends
 //!                                  it (call: an incoming call; clear: Audio Tray's taken off the list)
 //!   --meter                        sample the default output+input peak meters for 4 s
-//!   --taskbar-click <out|in|panel|clock|bell|battery>
+//!   --taskbar-click <out|in|panel|clock|bell|battery|network>
+//!   --taskbar-look [key=value …]  the icons' look, straight to the TAP (`tap_proto::LOOK_MAGIC`), until the tray's next
 //!                                  post a strip gesture to the running tray (clicks on the
 //!                                  taskbar cannot be synthesised)
 //!   --taskbar-scroll <out|in> [notches]
@@ -62,28 +64,27 @@ use crate::audio::wasapi::WasapiBackend;
 use crate::audio::{self, Device, DeviceId, Flow};
 use crate::config::Config;
 use crate::icons::IconId;
-use crate::{flyout, music, osd, taskbar, tray, update};
+use crate::{music, osd, taskbar, tray, update};
 
 /// Run a dev mode. `Ok(false)`: `args` names none, so `main` carries on.
 pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
     crate::config::set_motion(motion_from(args));
     crate::config::set_banner_look(banner_look_from(args));
     match args.first().map(String::as_str) {
-        Some("--flyout") => {
-            // `update` fakes a staged update.
-            if args.get(1).is_some_and(|a| a == "update") {
-                update::set_pending_version("9.9.9");
-            }
-            let outcome = flyout::show(backend, &mut Config::load(), None);
-            println!("flyout: closed (restart={}, settings={})", outcome.restart, outcome.settings);
-        }
         Some("--pill-preview") => pill_preview(backend, &args[1..])?,
         Some("--calendar") => {
             // Extra calendar links for this run only (nothing is saved).
             let mut config = Config::load();
             let bell = args.get(1).is_some_and(|a| a == "bell");
             let batteries = args.get(1).is_some_and(|a| a == "batteries");
-            for url in &args[1 + usize::from(bell || batteries)..] {
+            let network = args.get(1).is_some_and(|a| a == "network");
+            let audio = args.get(1).is_some_and(|a| a == "audio");
+            // `update` fakes a staged update.
+            let update = audio && args.get(2).is_some_and(|a| a == "update");
+            if update {
+                update::set_pending_version("9.9.9");
+            }
+            for url in &args[1 + usize::from(bell || batteries || network || audio) + usize::from(update)..] {
                 config.calendar.links.push(crate::calendar::Link { name: crate::calendar::link_name(url), url: url.clone() });
             }
             let panel = if bell {
@@ -92,6 +93,11 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
                 // The levels read once, as the tray's source would report them.
                 crate::calendar::set_batteries(crate::batteries::read());
                 crate::calendar::Panel::Batteries
+            } else if network {
+                crate::calendar::set_batteries(crate::batteries::read());
+                crate::calendar::Panel::Network
+            } else if audio {
+                crate::calendar::Panel::Audio
             } else {
                 crate::calendar::Panel::Calendar
             };
@@ -210,10 +216,15 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
                 Some("clock") => taskbar::Action::OpenCalendar,
                 Some("bell") => taskbar::Action::OpenNotifications,
                 Some("battery") => taskbar::Action::OpenBatteries,
-                other => bail!("usage: audio-tray --taskbar-click <out|in|panel|clock|bell|battery> (got {other:?})"),
+                Some("network") => taskbar::Action::OpenNetwork,
+                other => bail!("usage: audio-tray --taskbar-click <out|in|panel|clock|bell|battery|network> (got {other:?})"),
             };
             taskbar::post_action(action)?;
             println!("taskbar: posted {action:?} to the running tray.");
+        }
+        Some("--taskbar-look") => {
+            let pairs = args[1..].iter().filter_map(|a| a.split_once('=')).map(|(k, v)| (k, v.to_string()));
+            println!("taskbar: look taken: {}", taskbar::send_look(&tap_proto::encode_init(pairs)));
         }
         Some("--taskbar-scroll") => {
             // Stands in for touchpad deltas from inside Explorer, fractional notches included.
@@ -233,14 +244,19 @@ pub fn run(args: &[String], backend: &WasapiBackend) -> Result<bool> {
             taskbar::post_scroll(flow, notches)?;
             println!("taskbar: posted a {notches} notch {flow:?} scroll to the running tray.");
         }
+        Some("--network") => crate::network::probe(),
+        Some("--brightness") => {
+            let level = args.get(2).and_then(|l| l.parse().ok());
+            crate::brightness::probe(args.get(1).map(String::as_str).zip(level))?;
+        }
         Some("--batteries") => crate::batteries::trace(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0)),
         Some("--battery-icon") => {
-            // Audio Tray's own battery icon (a desktop's), each style for one, two and three devices,
+            // Audio Tray's own battery icon (a desktop's), each style for none to three devices,
             // on a dark and a light taskbar, in green and in the accent, as raw RGBA files:
             // <dir>/battery-<style>-<n>-<dark|light>-<green|accent>-<size>.rgba
             use crate::tray::battery::render::Style;
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", String::as_str));
-            let cases: [&[u8]; 3] = [&[78], &[35, 78], &[12, 35, 78]];
+            let cases: [&[u8]; 4] = [&[], &[78], &[35, 78], &[12, 35, 78]];
             let styles = [(Style::Bars, "bars"), (Style::Columns, "columns"), (Style::Rings, "rings"), (Style::Bubbles, "bubbles"), (Style::Battery, "battery"), (Style::Number, "number")];
             for (style, label) in styles {
                 for levels in cases {

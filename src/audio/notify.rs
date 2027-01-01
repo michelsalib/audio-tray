@@ -4,7 +4,10 @@
 //! Instead each relevant change posts [`WM_AUDIO_REFRESH`] to the tray's message window
 //! (coalesced: one switch fires a callback per role), which owns what the icon shows.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use anyhow::{Context, Result};
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_DeviceDesc, PKEY_Device_FriendlyName};
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
@@ -17,11 +20,27 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 /// Posted to the tray's message window when an endpoint change should trigger a refresh.
 pub const WM_AUDIO_REFRESH: u32 = WM_APP + 1;
 
+/// Whether changes are told at all, and how many there have been.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// What was read before no longer holds: a default set from here, which Windows tells only after.
+pub fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Moves on when a device comes, goes or is renamed, or a default moves: what was read under the same number still
+/// holds. `None`: nothing tells (a command-line run), so nothing read can be kept.
+pub fn generation() -> Option<u64> {
+    WATCHED.load(Ordering::SeqCst).then(|| CHANGES.load(Ordering::SeqCst))
+}
+
 #[implement(IMMNotificationClient)]
 struct NotifyClient;
 
 impl NotifyClient {
     fn wake(&self) {
+        changed();
         crate::tray::AUDIO_CHANGED.post();
     }
 }
@@ -49,8 +68,12 @@ impl IMMNotificationClient_Impl for NotifyClient_Impl {
         self.wake();
         Ok(())
     }
-    fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> windows::core::Result<()> {
-        // Ignore property churn (volume, etc.) to avoid refresh storms.
+    fn OnPropertyValueChanged(&self, _id: &PCWSTR, key: &PROPERTYKEY) -> windows::core::Result<()> {
+        // A new name only: the rest is churn (volume, etc.), a refresh storm. What a rename writes is the
+        // description; the friendly name is made from it.
+        if *key == PKEY_Device_DeviceDesc || *key == PKEY_Device_FriendlyName {
+            self.wake();
+        }
         Ok(())
     }
 }
@@ -63,6 +86,7 @@ pub struct Notifications {
 
 impl Drop for Notifications {
     fn drop(&mut self) {
+        WATCHED.store(false, Ordering::SeqCst);
         unsafe {
             let _ = self
                 .enumerator
@@ -82,6 +106,9 @@ pub fn register() -> Result<Notifications> {
         enumerator
             .RegisterEndpointNotificationCallback(&client)
             .context("RegisterEndpointNotificationCallback")?;
+        // A change missed while nobody listened must not be taken for none.
+        changed();
+        WATCHED.store(true, Ordering::SeqCst);
         Ok(Notifications { enumerator, client })
     }
 }

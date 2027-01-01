@@ -24,7 +24,7 @@ pub use view::words::{words, Words};
 #[cfg(test)]
 pub use view::words::english;
 
-pub use view::{battery_dot, power_changed, set_batteries, Badge, Panel};
+pub use view::{battery_dot, power_changed, set_badge_fill, set_batteries, skin, taskbar_dpi, Badge, Panel};
 pub use view::banner::{display_changed, glance, listening, notice, now_playing, song_cover, Note};
 pub mod zones;
 
@@ -48,6 +48,8 @@ pub const NOTIFICATIONS: usize = 2;
 pub const QUIET: usize = 3;
 /// [WM_CALENDAR]'s `wParam`: the Day/Month switch was flipped (`lParam` 1 for Day), to keep.
 pub const VIEW: usize = 4;
+/// [`WM_CALENDAR`]'s `wParam`: the night's dimming was switched (`lParam` 1 for on), to keep.
+pub const NIGHT: usize = 5;
 
 /// The open panel's card on screen, for the mouse hook: a click outside it closes it even when
 /// Windows kept the foreground from it.
@@ -154,6 +156,22 @@ fn notify() {
 /// turn the open panel into it.
 pub fn open(config: &crate::config::Config, panel: Panel) {
     view::toggle(config, panel);
+}
+
+/// What a card shows from another thread moved (the brightness, the network): the open panel follows.
+/// Any thread.
+pub fn panel_data_changed() {
+    view::data_changed();
+}
+
+/// The sound devices or their defaults were read again: the open audio card follows. Any thread.
+pub fn audio_devices_changed() {
+    view::audio::changed();
+}
+
+/// Whether the audio card is open. Tray thread.
+pub fn audio_shown() -> bool {
+    view::audio::is_shown()
 }
 
 /// Have Windows show its notification bell beside the clock (Taskbar settings' "Show notification
@@ -289,6 +307,11 @@ pub fn follow_takeover(config: &crate::config::Config) {
 pub fn quiet_changed() {
     view::quiet_changed();
     crate::settings::calendar_changed();
+}
+
+/// `hour` o'clock as Windows writes times here.
+pub fn clock_hour(hour: u8) -> String {
+    view::clock_hour(hour)
 }
 
 /// The events fetched, and the days they cover.

@@ -39,7 +39,7 @@ pub fn run() {
 }
 
 /// `GetMessageW` that serves the registered handles while it waits, for every pump on this
-/// thread (the flyout's modal one too). `false` on `WM_QUIT`, like `GetMessageW` returning 0.
+/// thread. `false` on `WM_QUIT`, like `GetMessageW` returning 0.
 pub fn get_message(msg: &mut MSG) -> bool {
     loop {
         if unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE) }.as_bool() {

@@ -8,8 +8,7 @@ use crate::taskbar::{WM_MUSIC_PROGRESS, WM_TASKBAR_ACTION, WM_TASKBAR_RESTARTED,
 
 /// Apply the scroll folded so far; self-posted once per batch ([`super::ScrollTotals`]).
 pub(super) const WM_APPLY_SCROLL: u32 = WM_APP + 30;
-/// A click on the plain icon, from tray-icon's handler: `wParam` 1 = left, 2 = right; `lParam` the
-/// anchor (icon centre x, icon top), packed by [`pack_point`].
+/// A click on the plain icon, from tray-icon's handler: `wParam` 1 = left, 2 = right.
 pub(super) const WM_TRAY_CLICK: u32 = WM_APP + 31;
 /// A default endpoint's volume or mute changed, from anywhere (media keys, another app). Only a
 /// mute change matters to the icon and the strip; see [`super::Tray::check_mutes`].
@@ -122,6 +121,7 @@ mod tests {
             tap_proto::WM_TASKBAR_CLOCK_HOVER,
             tap_proto::WM_TASKBAR_CLOCK_RECT,
             tap_proto::WM_TASKBAR_BATTERY_HOVER,
+            tap_proto::WM_TASKBAR_NETWORK_HOVER,
             tap_proto::WM_TAP_PANEL,
         ];
         let ids: Vec<u32> = QUEUED.iter().chain(&direct).copied().collect();

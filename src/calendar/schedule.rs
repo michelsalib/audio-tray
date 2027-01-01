@@ -146,7 +146,7 @@ pub fn tick(config: &Config) -> Duration {
     let next = STATE.with(|cell| {
         let mut s = cell.borrow_mut();
         // In this order: the quiet and the clock follow the focus timer as it stands now.
-        [focus_timer(&mut s, now), remind(&mut s, config, &events, now), keep_quiet(&mut s, config, &events, now), show_clock(&mut s, config, now)]
+        [focus_timer(&mut s, now), remind(&mut s, config, &events, now), keep_quiet(&mut s, config, &events, now), show_clock(&mut s, config, &events, now)]
             .into_iter()
             .flatten()
             .fold(fetch_next, i64::min)
@@ -236,9 +236,26 @@ fn keep_quiet(s: &mut State, config: &Config, events: &[Event], now: i64) -> Opt
     events.iter().filter_map(span).flat_map(|(start, end)| [start, end]).filter(|at| *at > now).min()
 }
 
+/// The minutes to the next meeting, when it starts within the hour.
+pub fn next_meeting(config: &Config) -> Option<i64> {
+    minutes_to_next(&visible(config), time::now())
+}
+
+fn minutes_to_next(events: &[Event], now: i64) -> Option<i64> {
+    let start = events.iter().filter_map(span).map(|(start, _)| start).filter(|s| *s > now && *s - now <= 3600).min()?;
+    Some((start - now + 59) / 60)
+}
+
+/// When the live clock changes next with no countdown on it: the next meeting's hour before, or the
+/// day's end, `to_midnight` seconds away (its page shows the day).
+fn live_clock_wake(events: &[Event], now: i64, to_midnight: i64) -> i64 {
+    events.iter().filter_map(span).map(|(start, _)| start - 3600).filter(|at| *at > now).fold(now + to_midnight, i64::min)
+}
+
 /// The clock's text and the bell's badge, told to the TAP when they change. Its next wake: the
-/// focus pie's next minute, or a retry soon when the TAP did not take it.
-fn show_clock(s: &mut State, config: &Config, now: i64) -> Option<i64> {
+/// focus pie's or the countdown's next minute, the live style's next change ([`live_clock_wake`]), or a
+/// retry soon when the TAP did not take it.
+fn show_clock(s: &mut State, config: &Config, events: &[Event], now: i64) -> Option<i64> {
     let mut next = None;
     // The clock says the time, nothing more: what waits and the focus timer are the bell's.
     let bell = super::merges_notices(config);
@@ -255,7 +272,26 @@ fn show_clock(s: &mut State, config: &Config, now: i64) -> Option<i64> {
         // The pie moves with the minute.
         next = Some(now - now % 60 + 60);
     }
-    let (time_pattern, date_pattern) = patterns(&config.clock);
+    let (time_pattern, mut date_pattern) = patterns(&config.clock);
+    // The live style writes the date's line its own way, on a clock that is ours: the next meeting's
+    // countdown, else the year (the day and the month are on the page drawn beside the time).
+    let styled = (config.strip.style == crate::config::TaskbarStyle::Live && config.calendar.enabled).then(|| {
+        let soon = minutes_to_next(events, now);
+        let wake = match soon {
+            Some(_) => now - now % 60 + 60,
+            None => live_clock_wake(events, now, 86_400 - time::second_of_day(time::now_local())),
+        };
+        next = Some(next.map_or(wake, |n: i64| n.min(wake)));
+        match soon {
+            Some(minutes) => format!("'{}'", (super::words().in_minutes)(minutes).replace('\'', "''")),
+            None if config.clock.hide_date || config.clock.one_line => "-".to_string(),
+            None => "yyyy".to_string(),
+        }
+    });
+    let restyled = styled.is_some();
+    if let Some(pattern) = styled {
+        date_pattern = pattern;
+    }
     let badge_image = match focus_done {
         Some(done) => super::view::focus_pie(done),
         None if unread > 0 => super::view::badge(unread as u32),
@@ -264,12 +300,14 @@ fn show_clock(s: &mut State, config: &Config, now: i64) -> Option<i64> {
     // The bell crossed while Windows keeps notifications quiet, when it is the notifications' button.
     let quiet = bell && focus::active();
     // The bell filled while anything waits in Audio Tray's list, whatever its count badge: the
-    // shell's fill says what *it* has not shown, never seen now that its centre stays shut.
-    let waiting = bell.then_some(count > 0);
+    // shell's fill says what *it* has not shown, never seen now that its centre stays shut. The live
+    // style's stays an outline, as its other icons, where the badge says it.
+    let live = config.strip.style == crate::config::TaskbarStyle::Live;
+    let waiting = bell.then_some(count > 0 && !(live && unread > 0));
     let text = ClockText { time: time_pattern, date: date_pattern, one_line: config.clock.one_line, badge: unread as u32, badge_image, quiet, waiting };
     // Nothing to say: the shell's clock is the shell's (handed back if the TAP had it). While
     // the bell is Audio Tray's, the TAP keeps it (its fill follows Audio Tray's list).
-    let wanted = config.clock.styled() || bell || text.badge > 0 || text.badge_image.is_some() || text.quiet;
+    let wanted = config.clock.styled() || restyled || bell || text.badge > 0 || text.badge_image.is_some() || text.quiet;
     // Not taken: soon again, not at the next quarter hour.
     let retry = |next: Option<i64>| Some(next.map_or(now + 5, |n| n.min(now + 5)));
     if !wanted {
@@ -344,6 +382,23 @@ mod tests {
             calendar: String::new(),
             details: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_next_meeting_counts_down_within_the_hour() {
+        let now = 1_000_000;
+        assert_eq!(minutes_to_next(&[meeting(now + 1080, now + 3000), meeting(now + 600 * 60, now + 601 * 60)], now), Some(18));
+        assert_eq!(minutes_to_next(&[meeting(now + 61, now + 3000)], now), Some(2), "rounded up: never early");
+        assert_eq!(minutes_to_next(&[meeting(now + 3700, now + 5000), meeting(now - 60, now + 600)], now), None);
+    }
+
+    #[test]
+    fn the_live_clock_looks_again_as_a_countdown_starts_or_the_day_ends() {
+        let now = 1_000_000;
+        let events = [meeting(now - 60, now + 600), meeting(now + 4000, now + 5000), meeting(now + 9000, now + 9600)];
+        assert_eq!(live_clock_wake(&events, now, 7200), now + 400);
+        assert_eq!(live_clock_wake(&events, now, 300), now + 300);
+        assert_eq!(live_clock_wake(&[], now, 7200), now + 7200);
     }
 
     #[test]

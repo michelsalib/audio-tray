@@ -42,7 +42,6 @@ pub mod glyph {
     pub const VIDEO: char = '\u{E714}';
     /// Leave a call.
     pub const HANG_UP: char = '\u{E778}';
-    pub const SETTINGS: char = '\u{E713}';
     /// Refresh (a circular arrow): restart to update.
     pub const UPDATE: char = '\u{E72C}';
     /// Chevrons: a list that opens, a list that folds.

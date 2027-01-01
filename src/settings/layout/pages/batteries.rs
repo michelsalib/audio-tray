@@ -76,13 +76,37 @@ pub(in crate::settings::layout) fn batteries(col: &mut Column, model: &Model) {
         if laptop {
             tr("With the battery icon on, its levels leave the audio panel and the audio icon's tooltip", "Avec l’icône de batterie, les niveaux quittent le panneau audio et l’info-bulle de l’icône audio")
         } else {
-            tr("Without a battery of its own, this PC gets Audio Tray's battery icon while a device reports one", "Sans batterie, ce PC reçoit l’icône de batterie d’Audio Tray tant qu’un appareil en signale une")
+            tr("Without a battery of its own, this PC gets Audio Tray's battery icon: your devices' levels, and the screens' brightness", "Sans batterie, ce PC reçoit l’icône de batterie d’Audio Tray : niveaux des appareils et luminosité des écrans")
         },
     );
     let percent = crate::calendar::words().percent;
     let labels: Vec<String> = crate::config::Batteries::LOW_LEVELS.iter().map(|level| percent(*level)).collect();
     let at = crate::config::Batteries::LOW_LEVELS.iter().position(|level| *level == b.low_at).unwrap_or(2);
     col.segments(tr("Low at", "Faible à"), plain(tr("At or under this level", "À ce niveau ou en dessous")), &labels, at, off, Choice::LowBattery);
+    col.section(tr("Screen brightness", "Luminosité de l’écran"));
+    let slider_gate = if off { Gate::Off } else { Gate::needs(!moved, tr("Needs the battery icon, above", "Nécessite l’icône de batterie, ci-dessus"), None) };
+    col.toggle(
+        Some('\u{E706}'),
+        tr("Screen brightness in the panel", "Luminosité de l’écran dans le panneau"),
+        plain(tr("The built-in screen's, and external monitors' that allow it", "Celle de l’écran intégré, et des moniteurs externes qui le permettent")),
+        slider_gate,
+        Toggle::Brightness,
+    );
+    // By itself: it needs neither the levels nor the panel.
+    col.toggle(
+        Some('\u{E708}'),
+        tr("Dim at night", "Baisser la nuit"),
+        plain(tr("Back to your level in the morning; one you change yourself stays", "Votre niveau revient le matin ; s’il est changé à la main, il reste")),
+        Gate::Open,
+        Toggle::NightDim,
+    );
+    let night_gate = || Gate::needs(!b.night_dim, tr("Needs the switch above", "Nécessite l’option ci-dessus"), None);
+    let place = |all: &[u8], value: u8| all.iter().position(|v| *v == value).unwrap_or(usize::MAX);
+    let hours = |all: &[u8]| all.iter().map(|h| crate::calendar::clock_hour(*h)).collect::<Vec<_>>();
+    use crate::config::Batteries as B;
+    col.segments(tr("Dim to", "Baisser à"), None, &B::NIGHT_LEVELS.map(percent), place(&B::NIGHT_LEVELS, b.night_level), night_gate(), Choice::NightLevel);
+    col.segments(tr("From", "À partir de"), None, &hours(&B::NIGHT_FROM), place(&B::NIGHT_FROM, b.night_from), night_gate(), Choice::NightFrom);
+    col.segments(tr("Until", "Jusqu’à"), None, &hours(&B::NIGHT_TO), place(&B::NIGHT_TO, b.night_to), night_gate(), Choice::NightTo);
     // Audio Tray's own battery icon: only where Windows gives none (a desktop); a laptop never
     // shows it, so it has nothing to choose.
     if laptop {

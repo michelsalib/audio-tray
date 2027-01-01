@@ -34,7 +34,7 @@ use crate::{tree, xamlom};
 
 pub use bell::{ring, ring_step, RING_MS};
 pub use plate::{open_panel, part_hover, quiet_tooltips, section_hover, set_panel, unsplit};
-pub use text::{keep_text, put_back_text, release_text, restore, set_text, tick, watch_closely};
+pub use text::{date_blocks, keep_text, put_back_text, release_text, restore, set_text, tick, watch_closely};
 
 /// The clock's content, the same on the main and the secondary taskbars.
 const CONTENT: &str = "SystemTray.DateTimeIconContent";
@@ -92,6 +92,11 @@ fn targets() -> Vec<u64> {
 /// None while Windows hides it.
 fn bells() -> Vec<u64> {
     targets().into_iter().filter_map(bell_of).collect()
+}
+
+/// The bells while they are audio-tray's.
+pub(crate) fn own_bells() -> Vec<u64> {
+    if ENABLED.load(Ordering::SeqCst) { bells() } else { Vec::new() }
 }
 
 /// The bell in the clock's button `section`: of its two icon views, the one that does not hold the

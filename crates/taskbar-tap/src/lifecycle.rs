@@ -151,6 +151,10 @@ unsafe extern "system" fn control_proc(
         }
         return LRESULT(0);
     }
+    if msg == tap_proto::WM_TAP_LEVEL {
+        guard("level handler", || crate::skin::set_level(wparam.0));
+        return LRESULT(0);
+    }
     if msg == tap_proto::WM_TAP_PANEL {
         guard("panel handler", || crate::panel_changed(wparam.0));
         return LRESULT(0);
@@ -166,11 +170,12 @@ unsafe extern "system" fn control_proc(
         let what = match copy.map(|c| c.dwData) {
             Some(tap_proto::CLOCK_MAGIC) => "clock text handler",
             Some(tap_proto::BATTERY_MAGIC) => "battery look handler",
+            Some(tap_proto::LOOK_MAGIC) => "look handler",
             _ => "handover handler",
         };
         let answered = guard(what, || {
             let copy = copy?;
-            if ![HANDOVER_MAGIC, tap_proto::CLOCK_MAGIC, tap_proto::BATTERY_MAGIC].contains(&copy.dwData) || copy.lpData.is_null() {
+            if ![HANDOVER_MAGIC, tap_proto::CLOCK_MAGIC, tap_proto::BATTERY_MAGIC, tap_proto::LOOK_MAGIC].contains(&copy.dwData) || copy.lpData.is_null() {
                 return None;
             }
             let units = unsafe { core::slice::from_raw_parts(copy.lpData as *const u16, copy.cbData as usize / 2) };
@@ -182,6 +187,10 @@ unsafe extern "system" fn control_proc(
             }
             if copy.dwData == tap_proto::BATTERY_MAGIC {
                 crate::battery::set_look(data);
+                return Some(1);
+            }
+            if copy.dwData == tap_proto::LOOK_MAGIC {
+                crate::skin::take(data);
                 return Some(1);
             }
             Some(crate::hand_over(data))

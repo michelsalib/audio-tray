@@ -50,6 +50,14 @@ impl Editor {
         &self.text
     }
 
+    /// The same box with a dot for each character (a password's): its caret and selection in their
+    /// places, what is typed not in it.
+    pub fn masked(&self) -> Self {
+        const DOT: char = '\u{2022}';
+        let to = |at: usize| self.text[..at].chars().count() * DOT.len_utf8();
+        Self { text: self.text.chars().map(|_| DOT).collect(), caret: to(self.caret), anchor: self.anchor.map(to) }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -322,6 +330,16 @@ mod tests {
         assert_eq!(e.selection16(), Some((4, 7)));
         e.char('\u{8}');
         assert_eq!(e.text(), "abc ");
+    }
+
+    #[test]
+    fn a_masked_box_keeps_its_caret_and_hides_its_text() {
+        let mut e = typed("pà😀s");
+        e.key(Key::Left, false, false);
+        e.key(Key::Left, false, true);
+        let m = e.masked();
+        assert_eq!(m.text(), "••••");
+        assert_eq!((m.caret16(), m.selection16()), (2, Some((2, 3))));
     }
 
     #[test]

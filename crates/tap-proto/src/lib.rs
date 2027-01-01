@@ -68,6 +68,15 @@ pub const WM_TAP_BELL_RING: u32 = WM_APP + 53;
 /// The app's mouse hook then takes its left clicks ([`ACTION_OPEN_BATTERIES`]); the rest of the
 /// Quick Settings button stays the shell's.
 pub const WM_TASKBAR_BATTERY_HOVER: u32 = WM_APP + 54;
+/// TAP → app: the pointer entered (`wParam` 1) or left (0) Windows' network icon, while audio-tray's
+/// network panel replaces its click (init data `network=1`; [`ACTION_OPEN_NETWORK`]). The volume icon
+/// beside it stays the shell's.
+pub const WM_TASKBAR_NETWORK_HOVER: u32 = WM_APP + 55;
+/// App → TAP: the output's volume (`wParam` 0..=100; anything else: none to show, or muted), for a
+/// look that draws it in the output button ([`LOOK_MAGIC`]).
+pub const WM_TAP_LEVEL: u32 = WM_APP + 56;
+/// [`WM_TAP_LEVEL`]'s value for a muted output, or none.
+pub const LEVEL_NONE: usize = 101;
 
 // ---- Message values ----
 
@@ -88,6 +97,8 @@ pub const PART_BELL: usize = 1;
 pub const PART_FORGET: usize = 2;
 /// Windows' battery icon (app-internal: the app measures it, as it does the clock and the bell).
 pub const PART_BATTERY: usize = 3;
+/// Windows' network icon (app-internal, as the battery's).
+pub const PART_NETWORK: usize = 4;
 
 /// Four signed 16-bit coordinates in one 64-bit `lParam`, and back.
 pub fn pack_rect(left: i32, top: i32, right: i32, bottom: i32) -> isize {
@@ -109,6 +120,8 @@ pub const OPEN_NOTIFICATIONS: usize = 2;
 pub const OPEN_AUDIO: usize = 3;
 /// The battery panel: the battery icon stays lit while it is open.
 pub const OPEN_BATTERIES: usize = 4;
+/// The network panel: the network icon stays lit while it is open.
+pub const OPEN_NETWORK: usize = 5;
 
 /// Our buttons are not on the taskbar (the notification icon was not found or not decorated).
 pub const STATUS_NO_STRIP: usize = 1 << 0;
@@ -132,6 +145,8 @@ pub const ACTION_OPEN_CALENDAR: usize = 4;
 pub const ACTION_OPEN_NOTIFICATIONS: usize = 5;
 /// A click on Windows' battery icon: audio-tray's batteries.
 pub const ACTION_OPEN_BATTERIES: usize = 6;
+/// A click on Windows' network icon: audio-tray's network panel.
+pub const ACTION_OPEN_NETWORK: usize = 7;
 pub const ACTION_MUSIC_PREVIOUS: usize = 10;
 pub const ACTION_MUSIC_PLAY_PAUSE: usize = 11;
 pub const ACTION_MUSIC_NEXT: usize = 12;
@@ -160,6 +175,19 @@ pub const CLOCK_MAGIC: usize = 0x4154_4331;
 /// app-drawn dot at its upper right, as the clock's badge; empty: none). A `badge_width` is
 /// tolerated and unused: the dot is shown at its pixel size.
 pub const BATTERY_MAGIC: usize = 0x4154_4231;
+/// App → TAP `WM_COPYDATA` tag ("ATL1"): how the taskbar's icons look, as init-data pairs. For each
+/// part of the shell's ([`LOOK_NETWORK`], [`LOOK_BATTERY`], [`LOOK_BELL`], [`LOOK_CLOCK`]), its prefix
+/// then one of `key::LOOK_*`: `ink`, `image`, `width`, `for`, `hide`, `plate`, `lit` (colours are
+/// `AARRGGBB`, pictures files drawn at `badge_scale` pixels per DIP); and the audio buttons'
+/// `key::LOOK_STRIP*`. A key left out is the shell's own look, or the audio buttons' pill.
+pub const LOOK_MAGIC: usize = 0x4154_4C31;
+/// The parts a look dresses, as the prefixes of their keys.
+pub const LOOK_NETWORK: &str = "net";
+pub const LOOK_BATTERY: &str = "bat";
+pub const LOOK_BELL: &str = "bell";
+pub const LOOK_CLOCK: &str = "clock";
+/// The height of the clock's picture (the calendar's page), in DIPs.
+pub const PAGE_H: f64 = 26.0;
 
 // ---- Init data ----
 
@@ -187,6 +215,8 @@ pub mod key {
     pub const CLOCK: &str = "clock";
     /// `1`: Windows' battery icon opens audio-tray's batteries.
     pub const BATTERY: &str = "battery";
+    /// `1`: Windows' network icon opens audio-tray's network panel.
+    pub const NETWORK: &str = "network";
     /// The app/TAP [`super::PROTOCOL`], for a handover.
     pub const PROTO: &str = "proto";
     /// The app's version, for a handover from an app that predates the protocol.
@@ -223,6 +253,20 @@ pub mod key {
 
     // The battery ([`super::BATTERY_MAGIC`]).
     pub const TIP: &str = "tip";
+
+    // The look ([`super::LOOK_MAGIC`]): a part's, after its prefix.
+    pub const LOOK_INK: &str = "_ink";
+    pub const LOOK_IMAGE: &str = "_image";
+    pub const LOOK_WIDTH: &str = "_width";
+    pub const LOOK_HIDE: &str = "_hide";
+    /// `1`: the taskbar is light.
+    pub const LOOK_LIGHT: &str = "light";
+    /// The audio buttons: `level` (the output a capsule filled to the volume); absent: the pill.
+    pub const LOOK_STRIP: &str = "strip";
+    pub const LOOK_STRIP_INK: &str = "strip_ink";
+    pub const LOOK_STRIP_TEXT: &str = "strip_text";
+    pub const LOOK_STRIP_FILL: &str = "strip_fill";
+    pub const LOOK_STRIP_TRACK: &str = "strip_track";
 }
 
 /// [`key::CLOCK`]'s values: the clock opens audio-tray's calendar (and the bell, when shown, its
@@ -240,7 +284,7 @@ pub const MUSIC_STATE_FILE: &str = "audio-tray-music.txt";
 /// Version of the app ↔ TAP contract (init-data keys, messages, state file). A loaded TAP adopts a
 /// new app on a handover when this matches and the DLL file is the same, instead of requiring the
 /// identical app version. Bump it on any change an older TAP or app would misread.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// Encodes init data: `key=value` pairs joined by `;`. Values escape `%`, `;` and `=` as `%25`,
 /// `%3B` and `%3D`, so a tile name or install path containing them survives; anything else is
@@ -339,6 +383,7 @@ mod tests {
             WM_MUSIC_PROGRESS, WM_TAP_WIRE_TRANSPORT, WM_TAP_REPIN, WM_TAP_PROGRESS_WINDOW,
             WM_TAP_MUSIC_CHANGED, WM_TASKBAR_STATUS, WM_TASKBAR_CLOCK_HOVER, WM_TAP_PANEL,
             WM_TASKBAR_CLOCK_RECT, WM_TAP_BELL_RING, WM_TASKBAR_BATTERY_HOVER,
+            WM_TASKBAR_NETWORK_HOVER, WM_TAP_LEVEL,
         ];
         for (i, a) in ids.iter().enumerate() {
             assert!(ids[i + 1..].iter().all(|b| a != b));

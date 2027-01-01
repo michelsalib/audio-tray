@@ -1,4 +1,4 @@
-//! The flyout's display model: plain data for what the panel shows and the outcome flags.
+//! The audio card's display model: plain data for what its body shows.
 //! No Win32/COM handles (those stay on the controller), so tests can build it.
 
 use crate::audio::wasapi::WasapiBackend;
@@ -96,27 +96,23 @@ pub(super) struct Voice {
 }
 
 /// What the panel gives up when it would not fit the screen, in this order: the apps list folds
-/// to its header, then Now Playing shows one card at a time, then (the user having opened the
-/// apps list) the list shows fewer rows, scrolled with the wheel.
+/// to its header, then Now Playing shows one card at a time ([`super::layout::fit`]). Past that it
+/// scrolls.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(super) struct Fit {
     pub apps_folded: bool,
     /// One Now Playing card ([`Model::page`]) with a pager under it.
     pub carousel: bool,
-    /// App rows shown at once from [`Model::apps_scroll`]; `None` shows them all.
-    pub apps_rows: Option<usize>,
 }
 
-/// Everything the flyout paints, plus the outcome flags the caller reads back when it
-/// closes. No live audio handles — see the module docs.
+/// Everything the card's body paints. No live audio handles — see the module docs.
 pub(super) struct Model {
     pub groups: Vec<Group>,
-    /// Per group: show every device (`true`) or only the selected one.
+    /// Per group: show every device (`true`), or none under the default's tile.
     pub expanded: Vec<bool>,
     pub now_playing: Vec<NowPlaying>,
     pub apps: Vec<AppRow>,
     pub voice: Option<Voice>,
-    pub update: Option<String>, // staged update's version, if any → the footer's restart button
     pub notice: Option<&'static str>, // taskbar integration trouble, one line above the footer
     /// The user opened (`Some(true)`) or folded (`Some(false)`) the apps list; `None` leaves it
     /// to [`Fit`].
@@ -125,33 +121,23 @@ pub(super) struct Model {
     pub fit: Fit,
     /// The Now Playing card a carousel shows.
     pub page: usize,
-    /// The first app row shown while the list shows fewer rows than it has ([`Fit::apps_rows`]).
-    pub apps_scroll: usize,
     /// The Batteries section: every connected device that reports one, when it is shown.
     pub batteries: Vec<crate::hub::Battery>,
-    // outcome, accumulated while the flyout is open
-    pub restart: bool,
-    /// Open the settings window once the flyout has closed.
-    pub settings: bool,
 }
 
 impl Model {
-    pub(super) fn new(groups: Vec<Group>, update: Option<String>) -> Self {
+    pub(super) fn new(groups: Vec<Group>) -> Self {
         Model {
             expanded: vec![false; groups.len()],
             now_playing: Vec::new(),
             apps: Vec::new(),
             voice: None,
             groups,
-            update,
             notice: None,
             apps_open: None,
             fit: Fit::default(),
             page: 0,
-            apps_scroll: 0,
             batteries: Vec::new(),
-            restart: false,
-            settings: false,
         }
     }
 }
@@ -159,7 +145,7 @@ impl Model {
 /// The Now Playing card's art size, in DIPs.
 pub(super) const ART_DIP: f32 = 52.0;
 
-/// The hub's media, sessions and call as the flyout shows them: a Now Playing card per session,
+/// The hub's media, sessions and call as the card shows them: a Now Playing card per session,
 /// paused ones too, the same ones the pill lists. A card already shown (`old`) keeps its place.
 /// `art_px` is the cover's size at the panel's scale; decoding is skipped when `old` already
 /// holds a track's sprite.
@@ -205,7 +191,7 @@ pub(super) fn from_hub(state: &crate::hub::State, art_px: u32, icon_px: u32, old
     (now_playing, apps, voice)
 }
 
-/// The batteries as the hub has them, or (the `--flyout` preview, no tray) as read now. None while
+/// The batteries as the hub has them, or (the `--calendar audio` preview, no tray) as read now. None while
 /// they are not followed, or while Windows' battery icon is their home (no section, no level on a
 /// device's row).
 pub(super) fn batteries_now(config: &Config) -> Vec<crate::hub::Battery> {
@@ -255,13 +241,7 @@ pub(super) fn build_groups(backend: &WasapiBackend, config: &Config, batteries: 
             continue;
         }
         let default_id = backend.default_of(flow).ok().flatten();
-        let (level, muted) = match &default_id {
-            Some(id) => (
-                backend.volume_of(id).unwrap_or(0.0),
-                backend.is_muted(id).unwrap_or(false),
-            ),
-            None => (0.0, false),
-        };
+        let (level, muted) = default_id.as_ref().and_then(|id| backend.level_of(id).ok()).unwrap_or((0.0, false));
         let rows = devices
             .into_iter()
             .map(|d| {
@@ -288,6 +268,16 @@ pub(super) fn build_groups(backend: &WasapiBackend, config: &Config, batteries: 
     groups
 }
 
+/// Whether `now` lists the devices `was` did, as they were named and drawn, with the same defaults
+/// (levels and mutes come by the volume watches).
+pub(super) fn same_devices(was: &[Group], now: &[Group]) -> bool {
+    let row = |a: &DeviceRow, b: &DeviceRow| a.id == b.id && a.label == b.label && a.icon == b.icon && a.selected == b.selected;
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(a, b)| {
+            a.flow == b.flow && a.default_id == b.default_id && a.devices.len() == b.devices.len() && a.devices.iter().zip(&b.devices).all(|(a, b)| row(a, b))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +300,27 @@ mod tests {
 
     fn cards(state: &State, old: &[NowPlaying]) -> Vec<NowPlaying> {
         from_hub(state, 52, 20, old).0
+    }
+
+    /// Which device is on, a name or a device gone is news; a level is not (the volume watches tell it).
+    #[test]
+    fn only_the_devices_and_their_defaults_are_news() {
+        let group = |name: &str, on: bool, level: f32| Group {
+            flow: Flow::Output,
+            title: "Output",
+            default_id: Some(DeviceId("a".into())),
+            level,
+            muted: false,
+            peak: 0.0,
+            recording: false,
+            devices: vec![DeviceRow { id: DeviceId("a".into()), label: name.into(), icon: IconId::Speakers, selected: on, battery: None, container: None }],
+            motion: Default::default(),
+        };
+        let was = [group("Speakers", true, 0.2)];
+        assert!(same_devices(&was, &[group("Speakers", true, 0.9)]));
+        assert!(!same_devices(&was, &[group("Headset", true, 0.2)]));
+        assert!(!same_devices(&was, &[group("Speakers", false, 0.2)]));
+        assert!(!same_devices(&was, &[]));
     }
 
     /// Edge's SMTC session is shown first, then the extension's tab for the same stream arrives

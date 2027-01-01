@@ -1,9 +1,109 @@
 //! The panel's frames: the scene drawn off screen (only where it changed, when little did), and the
-//! card's pixels sent to its window (not at all when they are the same).
+//! card's pixels sent to its window (not at all when they are the same). The audio card's body is
+//! painted in software ([`super::audio`]) and laid over the frame, above its footer.
 
 use super::*;
 
+/// Dev: how the frames of one movement went, said when it ends.
+#[cfg(feature = "dev")]
+pub(super) mod pace {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    thread_local! {
+        /// Each frame's start, and how long it took.
+        static FRAMES: RefCell<Vec<(Instant, f32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn frame(began: Instant, more: bool, what: &str) {
+        FRAMES.with(|f| {
+            let mut f = f.borrow_mut();
+            f.push((began, began.elapsed().as_secs_f32() * 1000.0));
+            if more {
+                return;
+            }
+            let gaps: Vec<f32> = f.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f32() * 1000.0).collect();
+            let stat = |v: &[f32]| (v.iter().sum::<f32>() / v.len().max(1) as f32, v.iter().copied().fold(0.0, f32::max));
+            let (gap, gap_max) = stat(&gaps);
+            let (work, work_max) = stat(&f.iter().map(|x| x.1).collect::<Vec<_>>());
+            println!("pace: {what}: {} frames, every {gap:.1} ms (worst {gap_max:.1}), each {work:.1} ms of work (worst {work_max:.1})", f.len());
+            f.clear();
+        });
+    }
+}
+
+/// The card the panel showed before it became another: its pixels as last on screen, fading out.
+pub(super) struct Swap {
+    pixels: Vec<u8>,
+    size: (i32, i32),
+    /// The footer's height in pixels: held to the card's foot, the rest to its top.
+    foot: i32,
+    since: Instant,
+}
+
+impl Swap {
+    /// The fade starts now: what the new card had to read first (the sound devices) is not part of it.
+    pub(super) fn begin(&mut self) {
+        self.since = Instant::now();
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.since.elapsed() >= SWAP
+    }
+
+    /// How much of the new card shows, 0..=256.
+    fn shown(&self) -> u32 {
+        (eased(self.since) * 256.0) as u32
+    }
+
+    /// The old card's row behind row `r` of one `h` high; `None` past its end (the card grew there).
+    fn row(&self, r: i32, w: i32, h: i32) -> Option<&[u8]> {
+        let (ow, oh) = self.size;
+        let at = source_row(r, h, oh, self.foot);
+        let start = usize::try_from(at).ok()? * ow as usize * 4;
+        (ow == w && at < oh).then(|| self.pixels.get(start..start + ow as usize * 4)).flatten()
+    }
+
+    /// Mix the old card into `out` (row `r` of the new, premultiplied), the new showing `new` of 256.
+    fn mix(&self, out: &mut [u8], r: i32, w: i32, h: i32, new: u32) {
+        // Where the old card had nothing, its bare ground.
+        let bare = self.pixels.first_chunk::<4>().copied().unwrap_or_default();
+        match self.row(r, w, h) {
+            Some(row) => out.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<4>().0).for_each(|(px, was)| *px = blend(*px, *was, new)),
+            None => out.as_chunks_mut::<4>().0.iter_mut().for_each(|px| *px = blend(*px, bare, new)),
+        }
+    }
+}
+
+/// `new` parts of 256 of one pixel over the rest of another: two bytes at a time.
+fn blend(px: [u8; 4], was: [u8; 4], new: u32) -> [u8; 4] {
+    const LANES: u32 = 0x00FF_00FF;
+    let (a, b, old) = (u32::from_le_bytes(px), u32::from_le_bytes(was), 256 - new);
+    let low = ((a & LANES) * new + (b & LANES) * old) >> 8 & LANES;
+    let high = ((a >> 8 & LANES) * new + (b >> 8 & LANES) * old) & !LANES;
+    (low | high).to_le_bytes()
+}
+
+/// Which row of a card `full` high shows at row `r` of a window `h` high: its foot at the window's foot,
+/// the rest from its top. In a window taller than the card, `full` or more between the two: bare ground.
+pub(super) fn source_row(r: i32, h: i32, full: i32, foot: i32) -> i32 {
+    if h == full || r >= h - foot {
+        r + full - h
+    } else if r < full - foot {
+        r
+    } else {
+        full
+    }
+}
+
 impl View {
+    /// What is on screen now, to fade out of.
+    pub(super) fn swap_from(&self) -> Option<Swap> {
+        let sent = self.shown.borrow();
+        let size = sent.canvas.size();
+        (size.0 > 0 && size.1 > 0).then(|| Swap { pixels: sent.canvas.pixels().to_vec(), size, foot: self.px(scene::FOOTER_H), since: Instant::now() })
+    }
+
     /// Draw the scene off screen.
     pub(super) fn draw_frame(&self) {
         let size = (self.px(self.scene.w) as u32, self.px(self.scene.h) as u32);
@@ -27,42 +127,63 @@ impl View {
         }
     }
 
+    /// Dev: the card whole, the audio's body on it, as a PNG.
+    #[cfg(feature = "dev")]
+    pub(super) fn save_whole(&self, path: &std::path::Path) -> Result<()> {
+        let gfx = self.gfx.borrow();
+        let (w, h) = (self.px(self.scene.w), self.px(self.scene.h));
+        let span = w as usize * 4;
+        let mut pixels = Vec::with_capacity(span * h as usize);
+        for r in 0..h {
+            let body = self.audio.as_ref().filter(|_| r < h - self.px(scene::FOOTER_H)).and_then(|a| a.row(r, w));
+            pixels.extend_from_slice(body.unwrap_or(&gfx.pixels[r as usize * span..][..span]));
+        }
+        std::fs::write(path, crate::image::png_from_pbgra(&pixels, w as u32, h as u32)?).context("write the PNG")
+    }
+
     /// Draw and put on screen.
     pub(super) fn render(&self) {
         self.draw_frame();
         self.present((0, 0), 255);
     }
 
-    /// The card's part of the frame to its window, `offset` from its place.
+    /// The card to its window, `offset` from its place: as much of it as its height now shows, over the
+    /// card it fades out of.
     pub(super) fn present(&self, (dx, dy): (i32, i32), alpha: u8) {
         let gfx = self.gfx.borrow();
-        let full_w = self.px(self.scene.w).max(0);
-        let row = full_w as usize * 4;
-        let full_h = (gfx.pixels.len() / row.max(1)) as i32;
-        // A card's rectangle of the frame, in pixels, kept inside it.
-        let cut = |card: R| -> (i32, i32, i32, i32) {
-            let (x0, y0) = (self.px(card.x).clamp(0, full_w), self.px(card.y).clamp(0, full_h));
-            (x0, y0, self.px(card.w).min(full_w - x0).max(0), self.px(card.h).min(full_h - y0).max(0))
-        };
-        let line = |x0: i32, y0: i32, w: i32, r: i32| -> &[u8] {
-            let start = (y0 + r) as usize * row + x0 as usize * 4;
-            &gfx.pixels[start..start + w as usize * 4]
-        };
-        let (x, y) = (self.origin.0 + dx, self.origin.1 + dy);
-        let sent = &mut *self.shown.borrow_mut();
-        let (x0, y0, w, h) = cut(self.scene.main);
+        let (w, full) = (self.px(self.scene.w).max(0), self.px(self.scene.main.h));
+        let h = self.px(self.shown_height()).max(0);
         let span = w as usize * 4;
-        let at = (x + x0, y + y0);
+        let foot = self.px(scene::FOOTER_H);
+        // The card's bare ground, where the window is taller than it for now.
+        let bare: Vec<u8> = if h > full { gfx.pixels.first_chunk::<4>().copied().unwrap_or_default().repeat(w as usize) } else { Vec::new() };
+        let line = |r: i32| -> &[u8] {
+            let at = source_row(r, h, full, foot);
+            // The audio's body, down to the footer; the frame's own ground under it where it is shorter.
+            if let Some(body) = self.audio.as_ref().filter(|_| at < full - foot).and_then(|a| a.row(at, w)) {
+                return body;
+            }
+            gfx.pixels.get(at as usize * span..(at as usize + 1) * span).filter(|_| at < full).unwrap_or(&bare)
+        };
+        let at = (self.origin.0 + dx, self.origin.1 + dy);
+        let sent = &mut *self.shown.borrow_mut();
         // A card that looks as it did is not sent again (a slide changes nothing): compared with
         // what its window holds, a memory compare.
-        let same = sent.canvas.size() == (w, h) && {
+        let same = self.swap.is_none() && sent.canvas.size() == (w, h) && {
             let held = sent.canvas.pixels();
-            (0..h).all(|r| held[r as usize * span..][..span] == *line(x0, y0, w, r))
+            (0..h).all(|r| held[r as usize * span..][..span] == *line(r))
         };
         if !same {
+            let new = self.swap.as_ref().map(Swap::shown);
             sent.canvas.present(self.hwnd, (w, h), at, alpha, |dst| {
                 for (r, out) in dst.chunks_exact_mut(span.max(1)).enumerate().take(h as usize) {
-                    out.copy_from_slice(line(x0, y0, w, r as i32));
+                    let row = line(r as i32);
+                    if row.len() == out.len() {
+                        out.copy_from_slice(row);
+                    }
+                    if let Some((swap, new)) = self.swap.as_ref().zip(new) {
+                        swap.mix(out, r as i32, w, h, new);
+                    }
                 }
             });
         } else if (sent.at, sent.alpha) != (at, alpha) {
@@ -157,9 +278,44 @@ pub(super) fn draw(pen: &Pen, scene: &Scene, p: &Palette, area: Option<R>) {
             Draw::Picture { key, bytes } => pen.picture(key, bytes, *r),
             Draw::Wash { rgb, alpha, reach, radius } => pen.wash(*r, *radius, Color::rgb(*rgb).alpha(*alpha as f32 / 255.0), *reach),
             Draw::Ring { rgb, alpha, width } => pen.ring(*r, *width, Color::rgb(*rgb).alpha(*alpha as f32 / 255.0)),
+            Draw::Arc { rgb, alpha, width, from, to } => pen.arc(*r, *width, *from, *to, Color::rgb(*rgb).alpha(*alpha as f32 / 255.0)),
             Draw::Field { editor, font, caret } => pen.field(editor, *font, *r, [p.text, p.accent, p.on_accent], caret.then_some(p.text)),
             Draw::Clip => pen.clip(*r),
             Draw::Unclip => pen.unclip(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_fading_out_keeps_its_head_at_the_top_and_its_footer_at_the_foot() {
+        // One pixel wide, a row's number in each byte: six rows, the last two the footer.
+        let swap = Swap { pixels: (0u8..6).flat_map(|r| [r; 4]).collect(), size: (1, 6), foot: 2, since: Instant::now() };
+        let at = |r, h| swap.row(r, 1, h).map(|p| p[0]);
+        assert_eq!((0..6).map(|r| at(r, 6)).collect::<Vec<_>>(), (0u8..6).map(Some).collect::<Vec<_>>());
+        assert_eq!((0..8).map(|r| at(r, 8)).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), None, None, Some(4), Some(5)], "taller");
+        assert_eq!((0..4).map(|r| at(r, 4)).collect::<Vec<_>>(), [Some(0), Some(1), Some(4), Some(5)], "shorter");
+        assert_eq!(swap.row(0, 2, 6), None, "another width");
+    }
+
+    #[test]
+    fn a_pixel_fades_from_the_old_to_the_new() {
+        let (new, old) = ([10, 200, 0, 255], [250, 0, 255, 209]);
+        assert_eq!(blend(new, old, 256), new);
+        assert_eq!(blend(new, old, 0), old);
+        assert_eq!(blend(new, old, 128), [130, 100, 127, 232]);
+    }
+
+    /// A movement ends, whatever the frames did.
+    #[test]
+    fn an_ease_ends_on_its_height() {
+        let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).expect("up long enough");
+        let late = Ease { from: 100.0, to: 400.7, since: ago(1000) };
+        assert!(late.done() && late.at() == 400.7);
+        let midway = Ease { from: 100.0, to: 400.7, since: ago(60) };
+        assert!(!midway.done() && midway.at() > 100.0 && midway.at() < 400.7);
     }
 }

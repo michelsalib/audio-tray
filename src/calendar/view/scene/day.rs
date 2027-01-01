@@ -36,7 +36,7 @@ fn notice_height(input: &Input) -> f32 {
 /// The card's height and its timeline's, the timeline as tall as the screen lets it be.
 pub(super) fn day_height(input: &Input, plan: &DayPlan) -> (f32, f32) {
     let chips = if plan.chips.is_empty() { 0.0 } else { CHIPS_H };
-    let fixed = PAD + DATE_H + DATE_GAP + week_height(input) + chips + notice_height(input) + LIST_GAP + FOOT_GAP + FOOTER_H;
+    let fixed = head_height(input, false) + week_height(input) + chips + notice_height(input) + LIST_GAP + FOOT_GAP + FOOTER_H;
     let timeline = (input.room - fixed).clamp(LEAST_HOURS * HOUR_H, SHOWN_HOURS * HOUR_H);
     (fixed + timeline, timeline)
 }
@@ -85,7 +85,7 @@ pub fn lanes(spans: &[(f32, f32)]) -> Vec<(u8, u8)> {
 fn week_strip(ink: &mut Layout, card: R, input: &Input, plan: &DayPlan, y: f32) -> f32 {
     let x = card.x + PAD;
     let w = card.w - 2.0 * PAD;
-    let y = month_title_row(ink, card, &plan.title, y);
+    let y = month_title_row(ink, card, input, &plan.title, y);
     let col = w / 7.0;
     for (i, head) in input.heads.iter().enumerate() {
         ink.text(R::new(x + i as f32 * col, y, col, 18.0), head.clone(), Font::Tiny, Ink::Text3, Align::Center);

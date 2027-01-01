@@ -50,6 +50,22 @@ pub(crate) fn subkeys(root: windows::Win32::System::Registry::HKEY, path: &str) 
     names
 }
 
+/// Open Windows' Quick Settings, as Win+A does (there is no other documented way in).
+pub(crate) fn open_quick_settings() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN};
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
+    };
+    unsafe { SendInput(&[key(VK_LWIN, false), key(VK_A, false), key(VK_A, true), key(VK_LWIN, true)], std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// A fixed, NUL-padded UTF-16 field as text, up to its first NUL.
+pub(crate) fn from_wide(field: &[u16]) -> String {
+    let len = field.iter().position(|&c| c == 0).unwrap_or(field.len());
+    String::from_utf16_lossy(&field[..len])
+}
+
 /// A Rust string as a NUL-terminated UTF-16 buffer. Bind it to a local before taking a
 /// `PCWSTR`: a pointer into a temporary dangles.
 pub(crate) fn wide(text: &str) -> Vec<u16> {

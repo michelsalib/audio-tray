@@ -3,7 +3,7 @@
 #![windows_subsystem = "windows"]
 
 //! Windows audio tray app: a notification icon decorated by a taskbar strip (output and input
-//! buttons), an acrylic control flyout, a scroll readout, and a YouTube Music tile.
+//! buttons), an acrylic panel, a scroll readout, and a YouTube Music tile.
 //!
 //! Modes in the release binary — what users, the installer and the updater run:
 //!   audio-tray                     run the tray (also with `--relaunched`, from `restart_app`); when
@@ -28,12 +28,12 @@ use windows::Win32::UI::HiDpi::{
 mod audio;
 mod autostart;
 mod batteries;
+mod brightness;
 mod calendar;
 mod canvas;
 mod config;
 #[cfg(feature = "dev")]
 mod dev;
-mod flyout;
 mod hub;
 mod icons;
 mod image;
@@ -44,6 +44,7 @@ mod lang;
 mod layered;
 mod motion;
 mod music;
+mod network;
 mod osd;
 mod pill;
 mod secrets;

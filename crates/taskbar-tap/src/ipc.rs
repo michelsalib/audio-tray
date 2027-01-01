@@ -174,6 +174,11 @@ pub fn forget_part_rects() {
     let _ = post(tap_proto::WM_TASKBAR_CLOCK_RECT, tap_proto::PART_FORGET, 0);
 }
 
+/// The pointer entered (`true`) or left Windows' network icon.
+pub fn send_network_hover(over: bool) {
+    let _ = post(tap_proto::WM_TASKBAR_NETWORK_HOVER, usize::from(over), 0);
+}
+
 /// The pointer entered (`true`) or left Windows' battery icon.
 pub fn send_battery_hover(over: bool) {
     let _ = post(tap_proto::WM_TASKBAR_BATTERY_HOVER, if over { tap_proto::BATTERY_HOVER_OVER } else { tap_proto::BATTERY_HOVER_LEFT }, 0);
